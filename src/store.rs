@@ -1,0 +1,989 @@
+//! Local, bounded history store under `$XDG_STATE_HOME/netlens` (override with
+//! `NETLENS_STATE_DIR`). Only the collector (`monitor` / `tui`) writes here;
+//! read-only query commands never create or modify store files.
+
+use crate::model::*;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+/// Maximum frames parsed for one query (bounds read time and memory).
+pub const MAX_HISTORY_FRAMES_READ: usize = 20_000;
+/// Default retention window, seconds.
+pub const DEFAULT_RETENTION_S: u64 = 3600;
+/// Default max history file size, bytes.
+pub const DEFAULT_MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// Default sample interval, milliseconds.
+pub const DEFAULT_INTERVAL_MS: u64 = 2000;
+/// A heartbeat older than this multiple of the interval is stale.
+const HEARTBEAT_STALE_MULT: u64 = 4;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Heartbeat {
+    pub pid: u32,
+    /// Linux starttime ticks for `pid`; `0` for a legacy heartbeat where
+    /// process identity cannot be verified beyond PID existence.
+    #[serde(default)]
+    pub start_time_ticks: u64,
+    pub started_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub paused: bool,
+    pub interval_ms: u64,
+    pub retention_s: u64,
+    pub max_bytes: u64,
+    /// True when the collector is already shedding detail to stay inside budget.
+    #[serde(default)]
+    pub limited: bool,
+    /// Total failed persistence operations reported by the collector.
+    #[serde(default)]
+    pub persistence_failures: u64,
+    /// Most recent persistence error message, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_persistence_error: Option<String>,
+    /// Timestamp of the last tick whose data writes all succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_persist_ok_ms: Option<i64>,
+}
+
+/// Resolve the state directory without creating it.
+pub fn state_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("NETLENS_STATE_DIR")
+        && !p.is_empty()
+    {
+        return PathBuf::from(p);
+    }
+    if let Ok(x) = std::env::var("XDG_STATE_HOME")
+        && !x.is_empty()
+    {
+        return PathBuf::from(x).join("netlens");
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join(".local/state/netlens")
+}
+
+#[derive(Clone, Debug)]
+pub struct Store {
+    pub dir: PathBuf,
+}
+
+/// Held for the lifetime of a collector process; dropping it releases the lock.
+#[derive(Debug)]
+pub struct CollectorLock {
+    _file: File,
+    pub path: PathBuf,
+}
+
+/// Trim a chronological JSONL file to a fresh suffix that fits the byte budget.
+/// Malformed lines are skipped. When `keep_oversize_newest` is true, the newest
+/// fresh record is retained even if it alone exceeds `max_bytes`; strict callers
+/// pass false so the file never exceeds the cap.
+fn trim_jsonl<T: DeserializeOwned>(
+    path: &Path,
+    retention_s: u64,
+    max_bytes: u64,
+    now_ms: i64,
+    enforce_age: bool,
+    timestamp: impl Fn(&T) -> i64,
+    keep_oversize_newest: bool,
+) -> std::io::Result<bool> {
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if meta.len() <= max_bytes && !enforce_age {
+        return Ok(false);
+    }
+    let content = fs::read_to_string(path)?;
+    let cutoff = now_ms - (retention_s as i64) * 1000;
+    if enforce_age && meta.len() <= max_bytes {
+        // Cheap early exit: newest-first, if any old line would survive, stop.
+        let all_fresh = content
+            .lines()
+            .filter(|l| !l.is_empty())
+            .filter_map(|l| serde_json::from_str::<T>(l).ok())
+            .all(|v| timestamp(&v) >= cutoff);
+        if all_fresh {
+            return Ok(false);
+        }
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut bytes: u64 = 0;
+    let mut first_fresh: Option<&str> = None;
+    for line in content.lines().rev() {
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<T>(line) else {
+            continue;
+        };
+        if timestamp(&v) < cutoff {
+            break; // lines are chronological; older lines follow
+        }
+        if first_fresh.is_none() {
+            first_fresh = Some(line);
+        }
+        let len = line.len() as u64 + 1;
+        if bytes + len > max_bytes {
+            break;
+        }
+        kept.push(line);
+        bytes += len;
+    }
+    // Never drop every record when at least one fresh record exists: keep the
+    // newest so callers can report "limited" instead of losing history.
+    if keep_oversize_newest
+        && kept.is_empty()
+        && let Some(l) = first_fresh
+    {
+        kept.push(l);
+    }
+    kept.reverse();
+    let mut out = kept.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    atomic_write(path, out.as_bytes())?;
+    Ok(true)
+}
+
+impl Store {
+    pub fn new() -> Self {
+        Self { dir: state_dir() }
+    }
+
+    pub fn at(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn history_path(&self) -> PathBuf {
+        self.dir.join("history.jsonl")
+    }
+    pub fn events_path(&self) -> PathBuf {
+        self.dir.join("events.jsonl")
+    }
+    pub fn latest_path(&self) -> PathBuf {
+        self.dir.join("latest.json")
+    }
+    pub fn heartbeat_path(&self) -> PathBuf {
+        self.dir.join("monitor.json")
+    }
+
+    fn ensure_dir(&self) -> std::io::Result<()> {
+        ensure_private_dir(&self.dir)
+    }
+
+    /// Take the single-collector lock for this state directory. The lock is
+    /// advisory (flock) and released when the returned guard is dropped.
+    pub fn lock_collector(&self) -> std::io::Result<CollectorLock> {
+        self.ensure_dir()?;
+        let path = self.dir.join("monitor.lock");
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)?;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.set_len(0);
+                let _ = writeln!(file, "{}", std::process::id());
+                let _ = file.flush();
+                Ok(CollectorLock { _file: file, path })
+            }
+            Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                format!(
+                    "another netlens collector is already writing to {}; stop it first (read-only queries work alongside a collector)",
+                    self.dir.display()
+                ),
+            )),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    // ---- writes (collector only) ----
+
+    pub fn append_frame(&self, frame: &Frame) -> std::io::Result<()> {
+        self.ensure_dir()?;
+        let line =
+            serde_json::to_string(frame).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let mut f = open_private_append(&self.history_path())?;
+        writeln!(f, "{line}")?;
+        Ok(())
+    }
+
+    pub fn append_event(&self, ev: &Event) -> std::io::Result<()> {
+        self.ensure_dir()?;
+        let line = serde_json::to_string(ev).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let mut f = open_private_append(&self.events_path())?;
+        writeln!(f, "{line}")?;
+        Ok(())
+    }
+
+    pub fn write_latest(&self, snap: &Snapshot) -> std::io::Result<()> {
+        self.ensure_dir()?;
+        let json = serde_json::to_vec(snap).map_err(|e| std::io::Error::other(e.to_string()))?;
+        atomic_write(&self.latest_path(), &json)
+    }
+
+    pub fn write_heartbeat(&self, hb: &Heartbeat) -> std::io::Result<()> {
+        self.ensure_dir()?;
+        let json = serde_json::to_vec(hb).map_err(|e| std::io::Error::other(e.to_string()))?;
+        atomic_write(&self.heartbeat_path(), &json)
+    }
+
+    /// Trim history to the retention window and byte budget (keeps newest).
+    pub fn trim_history(&self, retention_s: u64, max_bytes: u64, now_ms: i64) -> bool {
+        self.trim_history_full(retention_s, max_bytes, now_ms, false)
+    }
+
+    /// Fallible trim used by the collector so I/O errors are reported.
+    pub fn try_trim_history(
+        &self,
+        retention_s: u64,
+        max_bytes: u64,
+        now_ms: i64,
+    ) -> std::io::Result<bool> {
+        self.try_trim_history_full(retention_s, max_bytes, now_ms, false)
+    }
+
+    /// As [`trim_history`]; when `enforce_age` is false the rewrite only happens
+    /// if the file is over `max_bytes` (age is checked on the periodic sweep).
+    pub fn trim_history_full(
+        &self,
+        retention_s: u64,
+        max_bytes: u64,
+        now_ms: i64,
+        enforce_age: bool,
+    ) -> bool {
+        self.try_trim_history_full(retention_s, max_bytes, now_ms, enforce_age)
+            .unwrap_or(false)
+    }
+
+    /// Fallible form of [`trim_history_full`].
+    pub fn try_trim_history_full(
+        &self,
+        retention_s: u64,
+        max_bytes: u64,
+        now_ms: i64,
+        enforce_age: bool,
+    ) -> std::io::Result<bool> {
+        trim_jsonl(
+            &self.history_path(),
+            retention_s,
+            max_bytes,
+            now_ms,
+            enforce_age,
+            |f: &Frame| f.ts_ms,
+            true,
+        )
+    }
+
+    /// Enforce the history byte cap without retaining an oversized record.
+    pub fn trim_history_strict(&self, retention_s: u64, max_bytes: u64, now_ms: i64) -> bool {
+        self.try_trim_history_strict(retention_s, max_bytes, now_ms)
+            .unwrap_or(false)
+    }
+
+    /// Fallible form of [`trim_history_strict`].
+    pub fn try_trim_history_strict(
+        &self,
+        retention_s: u64,
+        max_bytes: u64,
+        now_ms: i64,
+    ) -> std::io::Result<bool> {
+        trim_jsonl(
+            &self.history_path(),
+            retention_s,
+            max_bytes,
+            now_ms,
+            false,
+            |f: &Frame| f.ts_ms,
+            false,
+        )
+    }
+
+    /// Trim events with the same retention window and per-file byte budget as history.
+    pub fn trim_events(
+        &self,
+        retention_s: u64,
+        max_bytes: u64,
+        now_ms: i64,
+        enforce_age: bool,
+    ) -> bool {
+        self.try_trim_events(retention_s, max_bytes, now_ms, enforce_age)
+            .unwrap_or(false)
+    }
+
+    /// Fallible form of [`trim_events`].
+    pub fn try_trim_events(
+        &self,
+        retention_s: u64,
+        max_bytes: u64,
+        now_ms: i64,
+        enforce_age: bool,
+    ) -> std::io::Result<bool> {
+        trim_jsonl(
+            &self.events_path(),
+            retention_s,
+            max_bytes,
+            now_ms,
+            enforce_age,
+            |e: &Event| e.ts_ms,
+            true,
+        )
+    }
+
+    /// Enforce the events byte cap without retaining an oversized record.
+    pub fn trim_events_strict(&self, retention_s: u64, max_bytes: u64, now_ms: i64) -> bool {
+        self.try_trim_events_strict(retention_s, max_bytes, now_ms)
+            .unwrap_or(false)
+    }
+
+    /// Fallible form of [`trim_events_strict`].
+    pub fn try_trim_events_strict(
+        &self,
+        retention_s: u64,
+        max_bytes: u64,
+        now_ms: i64,
+    ) -> std::io::Result<bool> {
+        trim_jsonl(
+            &self.events_path(),
+            retention_s,
+            max_bytes,
+            now_ms,
+            false,
+            |e: &Event| e.ts_ms,
+            false,
+        )
+    }
+
+    // ---- reads (any command; never writes) ----
+
+    /// Frames with `ts_ms >= since_ms`, oldest first, capped at
+    /// `MAX_HISTORY_FRAMES_READ` (newest kept). I/O errors are returned;
+    /// malformed lines are skipped so one damaged record cannot block recovery.
+    pub fn try_read_frames(&self, since_ms: i64) -> std::io::Result<Vec<Frame>> {
+        let content = match fs::read_to_string(self.history_path()) {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut frames: Vec<Frame> = Vec::new();
+        for line in content.lines().rev() {
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(f) = serde_json::from_str::<Frame>(line) {
+                if f.ts_ms < since_ms {
+                    break;
+                }
+                frames.push(f);
+                if frames.len() >= MAX_HISTORY_FRAMES_READ {
+                    break;
+                }
+            }
+        }
+        frames.reverse();
+        Ok(frames)
+    }
+
+    pub fn read_frames(&self, since_ms: i64) -> Vec<Frame> {
+        self.try_read_frames(since_ms).unwrap_or_default()
+    }
+
+    pub fn try_read_recent_frames(&self, n: usize) -> std::io::Result<Vec<Frame>> {
+        let content = match fs::read_to_string(self.history_path()) {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut frames: Vec<Frame> = content
+            .lines()
+            .rev()
+            .filter(|l| !l.is_empty())
+            .filter_map(|l| serde_json::from_str::<Frame>(l).ok())
+            .take(n)
+            .collect();
+        frames.reverse();
+        Ok(frames)
+    }
+
+    pub fn read_recent_frames(&self, n: usize) -> Vec<Frame> {
+        self.try_read_recent_frames(n).unwrap_or_default()
+    }
+
+    /// Events with `ts_ms >= since_ms`, oldest first (caller sorts/filters).
+    pub fn try_read_events(&self, since_ms: i64) -> std::io::Result<Vec<Event>> {
+        let content = match fs::read_to_string(self.events_path()) {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut events: Vec<Event> = content
+            .lines()
+            .rev()
+            .filter(|l| !l.is_empty())
+            .filter_map(|l| serde_json::from_str::<Event>(l).ok())
+            .take_while(|e| e.ts_ms >= since_ms)
+            .collect();
+        events.reverse();
+        Ok(events)
+    }
+
+    pub fn read_events(&self, since_ms: i64) -> Vec<Event> {
+        self.try_read_events(since_ms).unwrap_or_default()
+    }
+
+    pub fn try_read_latest(&self) -> std::io::Result<Option<Snapshot>> {
+        let bytes = match fs::read(self.latest_path()) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+
+    pub fn read_latest(&self) -> Option<Snapshot> {
+        self.try_read_latest().ok().flatten()
+    }
+
+    pub fn try_read_heartbeat(&self) -> std::io::Result<Option<Heartbeat>> {
+        let bytes = match fs::read(self.heartbeat_path()) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+
+    pub fn read_heartbeat(&self) -> Option<Heartbeat> {
+        self.try_read_heartbeat().ok().flatten()
+    }
+
+    /// Count non-empty history lines with bounded memory (no whole-file load).
+    /// Returns the I/O error when the file exists but cannot be read.
+    pub fn try_history_stats(&self) -> std::io::Result<(u64, u64)> {
+        let file = match File::open(self.history_path()) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+            Err(e) => return Err(e),
+        };
+        let bytes = file.metadata()?.len();
+        let mut lines = 0u64;
+        for line in BufReader::new(file).lines() {
+            if !line?.is_empty() {
+                lines = lines.saturating_add(1);
+            }
+        }
+        Ok((lines, bytes))
+    }
+
+    pub fn history_stats(&self) -> (u64, u64) {
+        self.try_history_stats().unwrap_or((0, 0))
+    }
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Create `dir` (and parents) with owner-only permissions (0700).
+pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    match builder.create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    // Tighten a pre-existing state directory left with a broader mode.
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    Ok(())
+}
+
+/// Write a file containing captured metadata with owner-only permissions.
+pub fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+    f.write_all(data)?;
+    f.flush()
+}
+
+/// Open a JSONL file for append. If a crash left a partial last line without a
+/// newline, terminate it first so the next record starts on its own line and
+/// remains readable; the damaged line is still skipped by parsers.
+fn open_private_append(path: &Path) -> std::io::Result<File> {
+    let mut f = OpenOptions::new()
+        .read(true)
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+    let len = f.metadata()?.len();
+    if len > 0 {
+        let mut last = [0u8; 1];
+        f.seek(SeekFrom::Start(len - 1))?;
+        f.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            f.write_all(b"\n")?;
+        }
+    }
+    Ok(f)
+}
+
+fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    if let Err(e) = write_private_file(&tmp, data) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// True when the PID still exists in `/proc` (Linux, current namespace).
+pub fn pid_alive(pid: u32) -> bool {
+    pid != 0 && Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Heartbeat freshness helper.
+pub fn heartbeat_age_s(hb: &Heartbeat, now_ms: i64) -> u64 {
+    ((now_ms - hb.updated_at_ms).max(0) / 1000) as u64
+}
+
+/// Freshness from timestamps only (no PID liveness check).
+pub fn heartbeat_time_fresh(hb: &Heartbeat, now_ms: i64) -> bool {
+    let limit = hb
+        .interval_ms
+        .saturating_mul(HEARTBEAT_STALE_MULT)
+        .saturating_add(3000);
+    let limit_ms = i64::try_from(limit).unwrap_or(i64::MAX);
+    // Future-dated heartbeats survive a clock rollback and must not be
+    // mistaken for a live collector.
+    now_ms
+        .checked_sub(hb.updated_at_ms)
+        .is_some_and(|age| (0..=limit_ms).contains(&age))
+}
+
+/// Fresh timestamp AND the recording process identity still exists. When the
+/// heartbeat carries starttime ticks, PID reuse is rejected. A killed
+/// collector is reported stale immediately instead of waiting for timeout.
+pub fn heartbeat_fresh(hb: &Heartbeat, now_ms: i64) -> bool {
+    heartbeat_time_fresh(hb, now_ms)
+        && if hb.start_time_ticks == 0 {
+            pid_alive(hb.pid)
+        } else {
+            crate::collect::process_start_time(hb.pid) == hb.start_time_ticks
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("netlens-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn frame(ts: i64) -> Frame {
+        Frame {
+            ts_ms: ts,
+            ifaces: vec![],
+            procs: vec![],
+            sockets_total: 0,
+            sockets_unattributed: 0,
+            sockets_ambiguous: 0,
+            pids_permission_denied: 0,
+        }
+    }
+
+    #[test]
+    fn appends_and_reads_frames() {
+        let dir = tmpdir("frames");
+        let s = Store::at(&dir);
+        for i in 0..5 {
+            s.append_frame(&frame(i * 1000)).unwrap();
+        }
+        let all = s.read_frames(0);
+        assert_eq!(all.len(), 5);
+        let recent = s.read_frames(2500);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].ts_ms, 3000);
+        let inclusive = s.read_frames(2000);
+        assert_eq!(inclusive.len(), 3);
+        assert_eq!(inclusive[0].ts_ms, 2000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trim_keeps_newest_within_budget() {
+        let dir = tmpdir("trim");
+        let s = Store::at(&dir);
+        for i in 0..100 {
+            s.append_frame(&frame(i * 1000)).unwrap();
+        }
+        let before = fs::metadata(s.history_path()).unwrap().len();
+        assert!(s.trim_history(3600, before / 4, 100_000));
+        let after_frames = s.read_frames(0);
+        assert!(!after_frames.is_empty());
+        assert_eq!(after_frames.last().unwrap().ts_ms, 99_000);
+        assert!(fs::metadata(s.history_path()).unwrap().len() <= before / 4 + 400);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trim_respects_retention_window() {
+        let dir = tmpdir("retention");
+        let s = Store::at(&dir);
+        s.append_frame(&frame(1_000)).unwrap();
+        s.append_frame(&frame(2_000)).unwrap();
+        s.append_frame(&frame(3_000)).unwrap();
+        // Force a trim by asking for a tiny budget.
+        assert!(s.trim_history(3600, 1, 100_000));
+        let f = s.read_frames(0);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].ts_ms, 3000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trims_events_by_bytes_and_retention() {
+        let dir = tmpdir("eventtrim");
+        let s = Store::at(&dir);
+        let event = |ts_ms: i64| Event {
+            ts_ms,
+            ts: iso_utc_from_ms(ts_ms),
+            kind: "test_event".into(),
+            severity: Severity::Info,
+            pid: None,
+            start_time_ticks: None,
+            process: None,
+            title: format!("event at {ts_ms}"),
+            explanation: "x".into(),
+            evidence: vec![],
+            confidence: "low".into(),
+        };
+        for i in 1..=5 {
+            s.append_event(&event(i * 1000)).unwrap();
+        }
+        assert!(s.trim_events(3600, 1, 100_000, false));
+        let kept = s.read_events(0);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].ts_ms, 5000);
+
+        let now = 10_000_000;
+        s.append_event(&event(now - 120_000)).unwrap();
+        s.append_event(&event(now - 1000)).unwrap();
+        assert!(s.trim_events(60, u64::MAX, now, true));
+        let kept = s.read_events(0);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].ts_ms, now - 1000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strict_trims_never_exceed_byte_cap() {
+        let dir = tmpdir("strictcap");
+        let s = Store::at(&dir);
+        s.append_frame(&frame(1000)).unwrap();
+        let cap = fs::metadata(s.history_path())
+            .unwrap()
+            .len()
+            .saturating_sub(1);
+        assert!(s.trim_history_strict(3600, cap, 100_000));
+        assert!(fs::metadata(s.history_path()).unwrap().len() <= cap);
+        assert!(s.read_frames(0).is_empty());
+
+        let ev = Event {
+            ts_ms: 1000,
+            ts: iso_utc_from_ms(1000),
+            kind: "test".into(),
+            severity: Severity::Info,
+            pid: None,
+            start_time_ticks: None,
+            process: None,
+            title: "event".into(),
+            explanation: "x".into(),
+            evidence: vec![],
+            confidence: "low".into(),
+        };
+        s.append_event(&ev).unwrap();
+        let cap = fs::metadata(s.events_path())
+            .unwrap()
+            .len()
+            .saturating_sub(1);
+        assert!(s.trim_events_strict(3600, cap, 100_000));
+        assert!(fs::metadata(s.events_path()).unwrap().len() <= cap);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_do_not_create_files() {
+        let dir = tmpdir("readonly").join("nested");
+        let s = Store::at(&dir);
+        assert!(s.read_frames(0).is_empty());
+        assert!(s.read_events(0).is_empty());
+        assert!(s.read_latest().is_none());
+        assert!(s.read_heartbeat().is_none());
+        assert!(!dir.exists());
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn append_recovers_after_truncated_last_record() {
+        let dir = tmpdir("truncated");
+        let s = Store::at(&dir);
+        // Simulate a crash mid-write: partial JSON with no trailing newline.
+        fs::write(s.history_path(), "{\"ts_ms\":1000,\"ifaces\":[").unwrap();
+        s.append_frame(&frame(2000)).unwrap();
+        let frames = s.read_frames(0);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].ts_ms, 2000);
+
+        fs::write(s.events_path(), "{\"ts_ms\":1000").unwrap();
+        let ev = Event {
+            ts_ms: 2000,
+            ts: iso_utc_from_ms(2000),
+            kind: "test".into(),
+            severity: Severity::Info,
+            pid: None,
+            start_time_ticks: None,
+            process: None,
+            title: "event".into(),
+            explanation: "x".into(),
+            evidence: vec![],
+            confidence: "low".into(),
+        };
+        s.append_event(&ev).unwrap();
+        let events = s.read_events(0);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].ts_ms, 2000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_atomic_write_removes_temp_file_on_write_and_rename_errors() {
+        let dir = tmpdir("atomicfail");
+        let s = Store::at(&dir);
+        // A directory at the target path makes rename fail after the temp write.
+        fs::create_dir(s.latest_path()).unwrap();
+        let snap = Snapshot {
+            ts_ms: 1,
+            ifaces: vec![],
+            connections: vec![],
+            processes: vec![],
+            coverage: Coverage::default(),
+        };
+        assert!(s.write_latest(&snap).is_err());
+        let tmp = s
+            .latest_path()
+            .with_extension(format!("tmp.{}", std::process::id()));
+        assert!(!tmp.exists(), "temp file left behind: {}", tmp.display());
+
+        // A failed temp write (read-only existing temp file, non-root) must also
+        // remove the temp file instead of leaving it behind.
+        fs::remove_dir(s.latest_path()).unwrap();
+        fs::write(&tmp, b"old").unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o400)).unwrap();
+        if fs::OpenOptions::new().write(true).open(&tmp).is_err() {
+            assert!(s.write_latest(&snap).is_err());
+            assert!(!tmp.exists(), "temp file left after write error");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fallible_reads_and_trims_return_io_errors() {
+        let dir = tmpdir("ioerrors");
+        let s = Store::at(&dir);
+        // Missing files are not errors.
+        assert!(s.try_read_frames(0).unwrap().is_empty());
+        assert!(s.try_read_events(0).unwrap().is_empty());
+        assert!(s.try_read_latest().unwrap().is_none());
+        assert!(s.try_read_heartbeat().unwrap().is_none());
+        assert_eq!(s.try_history_stats().unwrap(), (0, 0));
+        assert!(!s.try_trim_history_strict(60, 0, 100_000).unwrap());
+
+        // A path that cannot be read as a file must return an error.
+        fs::create_dir(s.history_path()).unwrap();
+        assert!(s.try_read_frames(0).is_err());
+        assert!(s.try_read_recent_frames(1).is_err());
+        assert!(s.try_history_stats().is_err());
+        assert!(s.try_trim_history_strict(60, 0, 100_000).is_err());
+        assert!(s.try_trim_history_full(60, 0, 100_000, true).is_err());
+
+        fs::create_dir(s.events_path()).unwrap();
+        assert!(s.try_read_events(0).is_err());
+        assert!(s.try_trim_events_strict(60, 0, 100_000).is_err());
+
+        fs::write(s.latest_path(), "{not json").unwrap();
+        assert!(s.try_read_latest().is_err());
+        fs::write(s.heartbeat_path(), "{not json").unwrap();
+        assert!(s.try_read_heartbeat().is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_lines_are_skipped_not_fatal() {
+        let dir = tmpdir("corrupt");
+        let s = Store::at(&dir);
+        s.append_frame(&frame(1000)).unwrap();
+        let mut content = fs::read_to_string(s.history_path()).unwrap();
+        content.push_str("not json at all\n");
+        content.push_str(&serde_json::to_string(&frame(2000)).unwrap());
+        content.push('\n');
+        fs::write(s.history_path(), content).unwrap();
+        let frames = s.read_frames(0);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].ts_ms, 1000);
+        assert_eq!(frames[1].ts_ms, 2000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn heartbeat_freshness_uses_interval_and_stale_multiplier() {
+        let hb = Heartbeat {
+            pid: 1,
+            start_time_ticks: 0,
+            started_at_ms: 0,
+            updated_at_ms: 10_000,
+            paused: false,
+            interval_ms: 2000,
+            retention_s: 3600,
+            max_bytes: DEFAULT_MAX_BYTES,
+            limited: false,
+            persistence_failures: 0,
+            last_persistence_error: None,
+            last_persist_ok_ms: None,
+        };
+        // 2000 * 4 + 3000 = 11000ms tolerance.
+        assert!(heartbeat_fresh(&hb, 21_000));
+        assert!(!heartbeat_fresh(&hb, 21_001));
+        assert_eq!(heartbeat_age_s(&hb, 15_000), 5);
+        assert_eq!(heartbeat_age_s(&hb, 9_000), 0);
+    }
+
+    #[test]
+    fn state_files_and_dirs_are_owner_only() {
+        let base = tmpdir("perms");
+        let dir = base.join("nested").join("netlens");
+        let s = Store::at(&dir);
+        s.append_frame(&frame(1000)).unwrap();
+        s.write_heartbeat(&Heartbeat {
+            pid: std::process::id(),
+            start_time_ticks: 0,
+            started_at_ms: 0,
+            updated_at_ms: 1000,
+            paused: false,
+            interval_ms: 1000,
+            retention_s: 60,
+            max_bytes: 1024,
+            limited: false,
+            persistence_failures: 0,
+            last_persistence_error: None,
+            last_persist_ok_ms: None,
+        })
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        for f in [s.history_path(), s.heartbeat_path()] {
+            assert_eq!(mode(&f), 0o600, "{}", f.display());
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn collector_lock_excludes_second_holder_and_releases_on_drop() {
+        let dir = tmpdir("lock");
+        let a = Store::at(&dir);
+        let lock = a.lock_collector().expect("first lock");
+        assert!(lock.path.exists());
+        let err = a.lock_collector().expect_err("second lock must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        assert!(err.to_string().contains("another netlens collector"));
+        drop(lock);
+        let again = a.lock_collector().expect("lock released after drop");
+        drop(again);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn heartbeat_rejects_future_timestamp_and_pid_reuse() {
+        let pid = std::process::id();
+        let start = crate::collect::process_start_time(pid);
+        assert!(start > 0);
+        let base = Heartbeat {
+            pid,
+            start_time_ticks: start,
+            started_at_ms: 0,
+            updated_at_ms: 10_000,
+            paused: false,
+            interval_ms: 2000,
+            retention_s: 3600,
+            max_bytes: DEFAULT_MAX_BYTES,
+            limited: false,
+            persistence_failures: 0,
+            last_persistence_error: None,
+            last_persist_ok_ms: None,
+        };
+        assert!(heartbeat_fresh(&base, 11_000));
+        assert!(!heartbeat_time_fresh(&base, 9_000), "future heartbeat");
+        let reused = Heartbeat {
+            start_time_ticks: start + 1,
+            ..base
+        };
+        assert!(
+            !heartbeat_fresh(&reused, 11_000),
+            "same pid, different starttime"
+        );
+    }
+
+    #[test]
+    fn heartbeat_requires_live_pid() {
+        let hb = Heartbeat {
+            pid: u32::MAX,
+            start_time_ticks: 0,
+            started_at_ms: 0,
+            updated_at_ms: 10_000,
+            paused: false,
+            interval_ms: 2000,
+            retention_s: 3600,
+            max_bytes: DEFAULT_MAX_BYTES,
+            limited: false,
+            persistence_failures: 0,
+            last_persistence_error: None,
+            last_persist_ok_ms: None,
+        };
+        assert!(heartbeat_time_fresh(&hb, 11_000));
+        assert!(
+            !heartbeat_fresh(&hb, 11_000),
+            "dead pid must be stale immediately"
+        );
+    }
+}

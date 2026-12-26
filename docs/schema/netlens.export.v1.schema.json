@@ -1,0 +1,228 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NetLens export bundle (netlens.export.v1)",
+  "description": "JSON export bundle. JSONL exports use the same frame and event shapes, with a record field added and an export_meta first line.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "exported_at",
+    "window_s",
+    "redact_destinations",
+    "data_source",
+    "units",
+    "attribution",
+    "frames_total",
+    "frames_truncated",
+    "frames",
+    "events_total",
+    "events_truncated",
+    "events"
+  ],
+  "properties": {
+    "schema_version": { "const": "netlens.export.v1" },
+    "exported_at": { "type": "string" },
+    "window_s": { "type": "integer" },
+    "redact_destinations": { "type": "boolean" },
+    "data_source": { "$ref": "#/$defs/dataSource" },
+    "units": { "$ref": "#/$defs/units" },
+    "attribution": { "$ref": "#/$defs/attributionSummary" },
+    "frames_total": { "type": "integer" },
+    "frames_truncated": { "type": "boolean" },
+    "frames": { "type": "array", "items": { "$ref": "#/$defs/frame" } },
+    "events_total": { "type": "integer" },
+    "events_truncated": { "type": "boolean" },
+    "events": { "type": "array", "items": { "$ref": "#/$defs/event" } }
+  },
+  "$defs": {
+    "nullableString": { "type": ["string", "null"] },
+    "nullableInteger": { "type": ["integer", "null"] },
+    "dataSource": {
+      "type": "object",
+      "required": [
+        "kind",
+        "history_window_s",
+        "oldest_sample",
+        "newest_sample",
+        "monitor_running",
+        "caveats"
+      ],
+      "properties": {
+        "kind": { "type": "string" },
+        "history_window_s": { "type": "integer" },
+        "oldest_sample": { "$ref": "#/$defs/nullableString" },
+        "newest_sample": { "$ref": "#/$defs/nullableString" },
+        "monitor_running": { "type": "boolean" },
+        "caveats": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "units": {
+      "type": "object",
+      "required": ["rates", "durations", "timestamps", "activity"],
+      "properties": {
+        "rates": { "type": "string" },
+        "durations": { "type": "string" },
+        "timestamps": { "type": "string" },
+        "activity": { "type": "string" }
+      }
+    },
+    "attributionSummary": {
+      "type": "object",
+      "required": [
+        "level",
+        "sockets_attributed",
+        "sockets_unattributed",
+        "sockets_ambiguous",
+        "caveats"
+      ],
+      "properties": {
+        "level": { "enum": ["full", "partial", "none", "unknown"] },
+        "sockets_attributed": { "type": "integer" },
+        "sockets_unattributed": { "type": "integer" },
+        "sockets_ambiguous": { "type": "integer" },
+        "caveats": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": [
+        "ts_ms",
+        "ifaces",
+        "procs",
+        "sockets_total",
+        "sockets_unattributed",
+        "sockets_ambiguous",
+        "pids_permission_denied"
+      ],
+      "properties": {
+        "ts_ms": { "type": "integer" },
+        "ifaces": { "type": "array", "items": { "$ref": "#/$defs/ifaceSample" } },
+        "procs": { "type": "array", "items": { "$ref": "#/$defs/procFrame" } },
+        "sockets_total": { "type": "integer" },
+        "sockets_unattributed": { "type": "integer" },
+        "sockets_ambiguous": { "type": "integer" },
+        "pids_permission_denied": { "type": "integer" }
+      }
+    },
+    "ifaceSample": {
+      "type": "object",
+      "required": ["name", "rx_bytes", "tx_bytes"],
+      "properties": {
+        "name": { "type": "string" },
+        "rx_bytes": { "type": "integer" },
+        "tx_bytes": { "type": "integer" }
+      }
+    },
+    "procFrame": {
+      "type": "object",
+      "required": [
+        "pid",
+        "name",
+        "sockets",
+        "established",
+        "connecting",
+        "listening",
+        "activity"
+      ],
+      "properties": {
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "type": "integer" },
+        "name": { "type": "string" },
+        "sockets": { "type": "integer" },
+        "established": { "type": "integer" },
+        "connecting": { "type": "integer" },
+        "listening": { "type": "integer" },
+        "activity": { "type": "integer" },
+        "remotes": { "type": "array", "items": { "type": "string" } },
+        "connecting_remotes": { "type": "array", "items": { "type": "string" } },
+        "remotes_truncated": { "type": "integer" }
+      }
+    },
+    "exportMeta": {
+      "type": "object",
+      "required": [
+        "record",
+        "schema_version",
+        "exported_at",
+        "window_s",
+        "redact_destinations",
+        "data_source",
+        "units",
+        "attribution",
+        "frames_total",
+        "frames_truncated",
+        "events_total",
+        "events_truncated"
+      ],
+      "properties": {
+        "record": { "const": "export_meta" },
+        "schema_version": { "const": "netlens.export.v1" },
+        "exported_at": { "type": "string" },
+        "window_s": { "type": "integer" },
+        "redact_destinations": { "type": "boolean" },
+        "data_source": { "$ref": "#/$defs/dataSource" },
+        "units": { "$ref": "#/$defs/units" },
+        "attribution": { "$ref": "#/$defs/attributionSummary" },
+        "frames_total": { "type": "integer" },
+        "frames_truncated": { "type": "boolean" },
+        "events_total": { "type": "integer" },
+        "events_truncated": { "type": "boolean" }
+      }
+    },
+    "jsonlFrame": {
+      "allOf": [
+        { "$ref": "#/$defs/frame" },
+        {
+          "type": "object",
+          "required": ["record"],
+          "properties": { "record": { "const": "frame" } }
+        }
+      ]
+    },
+    "jsonlEvent": {
+      "allOf": [
+        { "$ref": "#/$defs/event" },
+        {
+          "type": "object",
+          "required": ["record"],
+          "properties": { "record": { "const": "event" } }
+        }
+      ]
+    },
+    "event": {
+      "type": "object",
+      "required": [
+        "ts_ms",
+        "ts",
+        "kind",
+        "severity",
+        "pid",
+        "process",
+        "title",
+        "explanation",
+        "evidence",
+        "confidence"
+      ],
+      "properties": {
+        "ts_ms": { "type": "integer" },
+        "ts": { "type": "string" },
+        "kind": { "type": "string" },
+        "severity": { "enum": ["info", "notice", "attention"] },
+        "pid": { "$ref": "#/$defs/nullableInteger" },
+        "start_time_ticks": { "type": "integer" },
+        "process": { "$ref": "#/$defs/nullableString" },
+        "title": { "type": "string" },
+        "explanation": { "type": "string" },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidenceItem" } },
+        "confidence": { "enum": ["high", "medium", "low"] }
+      }
+    },
+    "evidenceItem": {
+      "type": "object",
+      "required": ["label", "value"],
+      "properties": {
+        "label": { "type": "string" },
+        "value": { "type": "string" }
+      }
+    }
+  }
+}

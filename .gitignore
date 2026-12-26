@@ -1,0 +1,12 @@
+# Build output
+/target/
+
+# Temporary files
+*.tmp
+*.rs.bk
+*~
+
+# Editor and OS files
+.DS_Store
+.idea/
+.vscode/

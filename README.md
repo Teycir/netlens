@@ -1,0 +1,366 @@
+<!-- donation:eth:start -->
+<div align="center">
+
+## Support Development
+
+If this project helps your work, support ongoing maintenance and new features.
+
+**ETH Donation Wallet**  
+`0x11282eE5726B3370c8B480e321b3B2aA13686582`
+
+<a href="https://etherscan.io/address/0x11282eE5726B3370c8B480e321b3B2aA13686582">
+  <img src="publiceth.svg" alt="Ethereum donation QR code" width="220" />
+</a>
+
+_Scan the QR code or copy the wallet address above._
+
+</div>
+<!-- donation:eth:end -->
+
+<div align="center">
+
+![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)
+![Language](https://img.shields.io/badge/language-Rust-orange?style=for-the-badge)
+![Platform](https://img.shields.io/badge/platform-Linux-blue?style=for-the-badge)
+![Mode](https://img.shields.io/badge/mode-read--only-brightgreen?style=for-the-badge)
+![Interface](https://img.shields.io/badge/interface-TUI%20%2B%20CLI-purple?style=for-the-badge)
+
+# NetLens
+
+**Read-only network activity for Linux, with a terminal UI and a JSON CLI built for agents.**
+
+No packet capture. No payloads. No configuration changes. Just clear answers about what your machine is connected to.
+
+<br>
+
+[Quick Start](#-quick-start) · [Commands](#-commands) · [Agent Interface](#-agent-interface) · [Privacy](#-privacy-and-safety) · [Report Bug](https://github.com/Teycir/netlens/issues)
+
+</div>
+
+---
+
+## 📑 Table of Contents
+
+- [Overview](#-overview)
+- [Features](#-features)
+- [Terminal Preview](#-terminal-preview)
+- [Quick Start](#-quick-start)
+- [Commands](#-commands)
+- [Activity Score](#-activity-score-not-bandwidth)
+- [TUI Keys](#-tui-keys)
+- [Agent Interface](#-agent-interface)
+- [Architecture](#️-architecture)
+- [Privacy and Safety](#-privacy-and-safety)
+- [Testing and Status](#-testing-and-status)
+- [Documentation](#-documentation)
+- [Contributing](#-contributing)
+- [License](#-license)
+
+---
+
+## 🔎 Overview
+
+**NetLens** shows which processes on a Linux machine have network sockets, which endpoints they talk to, and how that activity changes over time. It reads only `/proc` and `/proc/net`.
+
+It is built for two kinds of users:
+
+- **People at a terminal** who want a fast, readable view of current network activity.
+- **Automation and AI agents** that need bounded, structured, machine-readable answers with explicit confidence and caveats.
+
+NetLens does not guess. When a socket cannot be attributed to one process, it says so. When history is missing or unreadable, it says so. When a question depends on the remote side, latency, DNS, or payloads, it states that limitation instead of inventing a cause.
+
+### Why NetLens?
+
+| Concern | How NetLens handles it |
+|---|---|
+| Read-only queries | Queries never create or change state files |
+| Process identity | Uses PID plus `/proc/<pid>/stat` start time, so recycled PIDs stay separate |
+| Shared sockets | Marked `ambiguous` with bounded `owner_candidates`; excluded from process totals |
+| Storage bounds | History and events are capped per file and trimmed before appends |
+| Failures | Persistence and read errors are exposed in status, heartbeat, and data-source caveats |
+| Privacy | No payloads, no packet capture, no DNS capture, no TLS inspection, no network changes |
+| Redaction | `export --redact` replaces endpoints and URLs with `redacted:<class>` (best-effort) |
+
+---
+
+## ✨ Features
+
+- 🔍 **Live snapshots** — processes, sockets, TCP/UDP IPv4 and IPv6 state from `/proc` and `/proc/net`.
+- 🧭 **Attribution confidence** — `attributed`, `unattributed`, or `ambiguous`, with counts and caveats next to results.
+- 🕰️ **Bounded history** — optional collector writes compact frames to `history.jsonl` and events to `events.jsonl`.
+- ⚡ **Explainable events** — repeated connection failures, traffic spikes, new process activity, behaviour changes. Every event carries its evidence.
+- 🩺 **Evidence-oriented diagnostics** — `diagnose` returns observations, candidate explanations, limitations, and suggested checks. It never claims a confirmed cause.
+- 🤖 **Agent-friendly JSON** — one envelope on every query, stable `schema_version`, and published JSON Schemas.
+- 🔒 **Privacy first** — no packet payloads, no packet capture, no firewall/routing/interface changes.
+- 💾 **Safe persistence** — single-writer lock, owner-only files, atomic writes, crash recovery, strict byte caps.
+
+---
+
+## 🖥️ Terminal Preview
+
+```text
+$ netlens status
+Monitoring : running (pid 4821, interval 2000 ms, history 37 samples / 18842 bytes)
+Sockets    : 54 total, 9 established, 1 connecting, 44 listening/unconnected
+Attribution: 41 attributed, 9 unattributed, 4 ambiguous (2 denied pids)
+Rate eth0  : rx 12.4 KiB/s tx 1.8 KiB/s
+Limits     : window 86400s max, limit 50..500 max, history cap 8388608 bytes
+Privacy    : Packet payloads are never collected. Firewall/routing configuration is never modified.
+```
+
+```text
+$ netlens processes --sort-by activity
+$ netlens connections --process firefox
+$ netlens events --since 15m
+$ netlens diagnose --topic connectivity --process firefox
+```
+
+---
+
+## 🚀 Quick Start
+
+### Requirements
+
+- Linux
+- Rust toolchain (edition 2024)
+
+### Build from source
+
+```bash
+git clone https://github.com/Teycir/netlens.git
+cd netlens
+
+cargo build --release        # target/release/netlens
+cargo test --all-targets     # unit + CLI integration + schema tests
+```
+
+### Run read-only queries
+
+```bash
+# One-shot view from a live /proc snapshot (no state written)
+./target/release/netlens status
+./target/release/netlens processes --sort-by activity
+./target/release/netlens connections --process chrome
+./target/release/netlens events --since 15m
+./target/release/netlens diagnose --topic connectivity --process chrome
+
+# Select an exact process identity after PID reuse
+./target/release/netlens diagnose --topic connectivity --process 1234@567890
+```
+
+### Start collecting history
+
+```bash
+# Writes under $NETLENS_STATE_DIR or ~/.local/state/netlens
+./target/release/netlens monitor --interval-ms 2000 --retention-s 3600
+
+# Interactive TUI (collects while open; q to quit)
+./target/release/netlens tui
+```
+
+State directory resolution: `NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` > `$HOME/.local/state/netlens`. Files: `history.jsonl`, `events.jsonl`, `latest.json`, `monitor.json` (heartbeat).
+
+---
+
+## 🧰 Commands
+
+| Command | Writes? | Notes |
+|---|---|---|
+| `status` | no | Monitoring state, totals, interface rates, attribution quality |
+| `processes` | no | Ranked by `activity` score, `traffic` (alias), `connections`, `pid`, or `name` |
+| `connections` | no | `--process`, `--state`, `--protocol` filters; `--limit` |
+| `events` | no | Derived from stored events or replayed from history frames |
+| `export` | only when `--out` is given | JSON or JSONL bundle; bounded frames and events; `--redact` or `--yes` |
+| `diagnose` | no | `--topic connectivity|slow|bandwidth`; `--process <name|pid|pid@start_time_ticks>` |
+| `monitor` | yes | Collector loop; trims history and events by retention and byte cap |
+| `tui` | yes | ratatui interface; pause freezes the view while the heartbeat continues |
+
+All query commands accept `--json` and print **JSON to stdout, diagnostics to stderr**. Usage errors exit with code `2`.
+
+### Bounds
+
+- `--since`: duration suffix (`45s`, `10m`, `2h`, `1d`) or epoch seconds. Default window 600s, maximum 86,400s (24h); exceeding it is an error.
+- `--limit`: default 50, clamped to 1..500 for queries; export allows up to 5,000 frames and 2,000 events.
+- `monitor` defaults: interval 2000 ms, retention 3600s, per-file cap 8 MiB. Valid bounds: interval 250 ms–1 h, retention 1–86400 s, cap 1 KiB–1 GiB.
+- History and events are each capped per file. The collector trims older records before appending so successful collector operations under the single-writer model do not exceed the cap. Records larger than the cap are skipped and `limited` is reported.
+
+---
+
+## 📊 Activity Score (Not Bandwidth)
+
+Per-process byte counters are **not read**. Process ranking uses:
+
+```text
+activity_score = established * 2 + connecting * 3 + other_non_listening * 1
+```
+
+It is labelled as connection activity everywhere it appears. Interface-level `rx_bytes` and `tx_bytes` from `/proc/net/dev` are used for interface rate charts and spike detection only.
+
+---
+
+## ⌨️ TUI Keys
+
+| Key | Action |
+|---|---|
+| `1`–`4` | Tabs: Overview, Processes, Events, Help |
+| `Tab` / `Shift-Tab` | Cycle tabs |
+| `j` / `k` or arrows | Move selection |
+| `g` / `G` | Top / bottom |
+| `Enter` | Process detail |
+| `f` | Cycle sort |
+| `/` | Filter (Enter apply, Esc cancel) |
+| `r` | Reload events |
+| `space` / `p` | Pause / resume collection |
+| `e` | Export redacted bundle (asks `y`) |
+| `q` / `Ctrl-C` | Quit |
+
+---
+
+## 🤖 Agent Interface
+
+Every read-only query with `--json` prints one envelope with `schema_version: "netlens.query.v1"`. Exports use `schema_version: "netlens.export.v1"`.
+
+```json
+{
+  "schema_version": "netlens.query.v1",
+  "generated_at": "2026-12-26T18:26:05Z",
+  "command": "status",
+  "query": { "since_s": 600 },
+  "data_source": {
+    "kind": "history+live_snapshot",
+    "history_window_s": 600,
+    "monitor_running": true,
+    "caveats": []
+  },
+  "units": {
+    "activity": "connection_activity_score (NOT bytes; per-process byte counters are not read)"
+  },
+  "attribution": {
+    "level": "partial",
+    "sockets_ambiguous": 0,
+    "caveats": []
+  },
+  "data": {}
+}
+```
+
+Important guarantees for agents:
+
+- `data_source.caveats` lists reasons to distrust completeness: missing history, stale heartbeat, read errors, narrower history window, or limited mode.
+- `attribution.level` is `full`, `partial`, `none`, or `unknown`.
+- Ambiguous sockets have no exclusive `pid` or `process`; they carry bounded `owner_candidates` and are excluded from process totals.
+- `events` include evidence entries and a plain-language explanation. Every explanation is an observation, not a confirmed diagnosis.
+
+Published schemas (JSON Schema draft 2020-12):
+
+- [`docs/schema/netlens.query.v1.schema.json`](docs/schema/netlens.query.v1.schema.json)
+- [`docs/schema/netlens.export.v1.schema.json`](docs/schema/netlens.export.v1.schema.json)
+
+See [`docs/agent-interface.md`](docs/agent-interface.md) for every command shape, filter, exit code, and JSONL record rule.
+
+---
+
+## 🏗️ Architecture
+
+```text
+/proc ──collect::snapshot──▶ Snapshot ──MonitorCore::tick──▶ Frame ──store.append──▶ history.jsonl
+                                              │
+                                              ├── Detector::observe(frame) ──▶ events.jsonl
+                                              └── latest.json + monitor.json heartbeat
+
+query layer ── store reads ──▶ status / processes / connections / events / export / diagnose
+              (falls back to one live snapshot when no history exists; never writes)
+```
+
+| Module | Role |
+|---|---|
+| `collect` | `/proc` and `/proc/net` collectors, socket attribution, PID identity checks |
+| `model` | Shared types, units, timestamps, JSON envelope |
+| `events` | Streaming heuristic detector; every event carries evidence |
+| `store` | Bounded JSONL store, atomic writes, heartbeat, trim logic, crash recovery |
+| `monitor` | Collector loop; sole writer to the store |
+| `query` | Read-only query layer and redaction |
+| `diagnose` | Evidence-based observations, candidate explanations, limitations |
+| `tui` | ratatui + crossterm interface |
+
+The collector is the only writer and holds an advisory `monitor.lock`, so only one collector runs per state directory. Read-only queries never create the state directory.
+
+---
+
+## 🔐 Privacy and Safety
+
+NetLens is intentionally small in what it reads and stores:
+
+- **Never collected:** packet payloads, packet captures, DNS queries, TLS/application data.
+- **Never changed:** firewall, routing, interface, or network configuration.
+- **Stored only by `monitor` / `tui`:** compact history frames, derived events, latest snapshot, heartbeat, and redacted exports.
+- **Local protection:** state directory is mode `0700`; state and export files are mode `0600`.
+- **Redaction:** `export --redact` maps endpoints and URLs to `redacted:<class>` (`loopback`, `unspecified`, `private`, `link_local`, `multicast`, `public`, `hostname_or_unknown`). This is best-effort pattern matching, not a guarantee of anonymity. Review exports before sharing them.
+- **Unredacted export:** requires `--yes` because it contains remote addresses, ports, PIDs, and process names.
+
+Attribution limits are reported, not hidden:
+
+- Unprivileged users cannot inspect file descriptors of other users' processes. Those sockets appear unattributed.
+- Shared sockets are `ambiguous` and list bounded candidates instead of assigning one owner.
+- Scope is the current Linux network namespace; container or veth traffic elsewhere may be absent or unattributed.
+- Remote-side conditions such as server health, ISP state, and latency are not observable.
+
+Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
+
+---
+
+## 🧪 Testing and Status
+
+**Version:** v0.1.0  
+**Tests:** 99 passing (83 unit, 13 CLI integration, 3 schema conformance)  
+**Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
+
+Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, and read-only state preservation.
+
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.1.0 as a release candidate for local use and testing.
+
+---
+
+## 📚 Documentation
+
+- [`docs/agent-interface.md`](docs/agent-interface.md) — JSON envelope, per-command shapes, exit codes, JSONL rules, and schema links.
+- [`docs/privacy.md`](docs/privacy.md) — collected fields, state files, redaction rules, and what is never collected.
+- [`docs/architecture.md`](docs/architecture.md) — modules, data flow, heuristics, bounds, and crash recovery.
+- [`docs/schema/`](docs/schema/) — JSON Schemas for `netlens.query.v1` and `netlens.export.v1`.
+
+---
+
+## 💼 Contributing
+
+Contributions are welcome. Open an issue or submit a pull request on GitHub.
+
+Useful areas:
+
+- Linux integration testing across distributions and namespaces
+- CPU and memory benchmarks and long-running stability tests
+- Attribution coverage for unprivileged users
+- Documentation and agent integration examples
+
+Please keep NetLens read-only except `monitor` and `tui`, and keep the public JSON contracts compatible.
+
+---
+
+## 📜 License
+
+MIT License. See [`LICENSE`](LICENSE) for details.
+
+---
+
+## 🔗 Links
+
+- **Repository:** [github.com/Teycir/netlens](https://github.com/Teycir/netlens)
+- **Issues:** [github.com/Teycir/netlens/issues](https://github.com/Teycir/netlens/issues)
+- **Author:** [teycirbensoltane.tn](https://teycirbensoltane.tn)
+
+---
+
+<div align="center">
+
+**Built with Rust and care by [Teycir Ben Soltane](https://teycirbensoltane.tn)**
+
+</div>

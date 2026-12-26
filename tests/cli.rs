@@ -1,0 +1,600 @@
+//! End-to-end CLI tests against an isolated state directory. The binary runs
+//! read-only queries over a live `/proc` snapshot and exercises the collector
+//! loop through `monitor`.
+
+use netlens::model::{Event, Frame, Severity, iso_utc_from_ms, now_ms};
+use netlens::store::Store;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_netlens")
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let p =
+            std::env::temp_dir().join(format!("netlens-cli-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(state: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(bin())
+        .args(args)
+        .env("NETLENS_STATE_DIR", state)
+        .output()
+        .expect("spawn netlens");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+fn json_of(stdout: &str) -> Value {
+    serde_json::from_str(stdout).unwrap_or_else(|e| panic!("not JSON ({e}): {stdout}"))
+}
+
+fn spawn_monitor_cfg(state: &Path, interval_ms: &str, retention_s: &str, max_bytes: &str) -> Child {
+    Command::new(bin())
+        .args([
+            "monitor",
+            "--interval-ms",
+            interval_ms,
+            "--retention-s",
+            retention_s,
+            "--max-bytes",
+            max_bytes,
+        ])
+        .env("NETLENS_STATE_DIR", state)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn monitor")
+}
+
+fn spawn_monitor(state: &Path, interval_ms: &str) -> Child {
+    spawn_monitor_cfg(state, interval_ms, "60", "1048576")
+}
+
+fn empty_frame(ts_ms: i64) -> Frame {
+    Frame {
+        ts_ms,
+        ifaces: vec![],
+        procs: vec![],
+        sockets_total: 0,
+        sockets_unattributed: 0,
+        sockets_ambiguous: 0,
+        pids_permission_denied: 0,
+    }
+}
+
+fn test_event(ts_ms: i64) -> Event {
+    Event {
+        ts_ms,
+        ts: iso_utc_from_ms(ts_ms),
+        kind: "repeated_connection_failure".into(),
+        severity: Severity::Notice,
+        pid: Some(42),
+        start_time_ticks: Some(100),
+        process: Some("curl".into()),
+        title: "curl has repeated unanswered connection attempts".into(),
+        explanation: "Sockets toward 198.51.100.4:443 stayed connecting.".into(),
+        evidence: vec![],
+        confidence: "medium".into(),
+    }
+}
+
+fn wait_for_heartbeat(state: &Path) {
+    let hb = state.join("monitor.json");
+    for _ in 0..80 {
+        if hb.exists() {
+            return;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    panic!("monitor never wrote heartbeat");
+}
+
+#[test]
+fn queries_are_enveloped_and_never_create_state() {
+    let tmp = TempDir::new("readonly");
+    let state = tmp.path().join("nested").join("does-not-exist");
+
+    for (cmd, args) in [
+        ("status", vec!["status", "--json"]),
+        ("processes", vec!["processes", "--json", "--limit", "3"]),
+        ("connections", vec!["connections", "--json", "--limit", "3"]),
+        ("events", vec!["events", "--json"]),
+        (
+            "diagnose",
+            vec!["diagnose", "--topic", "connectivity", "--json"],
+        ),
+    ] {
+        let (code, stdout, stderr) = run(&state, &args);
+        assert_eq!(code, 0, "{cmd} failed: {stderr}");
+        let v = json_of(&stdout);
+        assert_eq!(v["schema_version"], "netlens.query.v1", "{cmd}");
+        assert_eq!(v["command"], cmd, "{cmd}");
+        assert!(v["generated_at"].as_str().is_some_and(|s| s.ends_with('Z')));
+        assert!(v["data_source"]["kind"].is_string());
+        assert!(
+            v["units"]["activity"]
+                .as_str()
+                .unwrap()
+                .contains("NOT bytes")
+        );
+        assert!(v["data"].is_object(), "{cmd} data");
+        assert!(!state.exists(), "{cmd} must not create the state directory");
+    }
+}
+
+#[test]
+fn since_and_limit_are_bounded() {
+    let tmp = TempDir::new("bounds");
+    let state = tmp.path();
+
+    // Window beyond 24h is rejected with a usage error.
+    let (code, _, stderr) = run(state, &["events", "--since", "25h", "--json"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("bounded query window"), "stderr: {stderr}");
+
+    // Nonsense duration rejected.
+    let (code, _, _) = run(state, &["processes", "--since", "banana"]);
+    assert_eq!(code, 2);
+
+    // Limit is clamped to MAX_LIMIT (500) and echoed in query metadata.
+    let (code, stdout, _) = run(state, &["processes", "--limit", "100000", "--json"]);
+    assert_eq!(code, 0);
+    let v = json_of(&stdout);
+    assert_eq!(v["query"]["limit"], 500);
+    assert!(v["data"]["processes"].as_array().unwrap().len() <= 500);
+
+    // sort-by aliases: traffic == activity.
+    let (code, stdout, _) = run(state, &["processes", "--sort-by", "traffic", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(json_of(&stdout)["data"]["sort_by"], "activity");
+}
+
+#[test]
+fn diagnostic_never_claims_a_confirmed_cause() {
+    let tmp = TempDir::new("diagnose");
+    for topic in ["connectivity", "slow", "bandwidth"] {
+        let (code, stdout, stderr) = run(tmp.path(), &["diagnose", "--topic", topic, "--json"]);
+        assert_eq!(code, 0, "diagnose {topic}: {stderr}");
+        let v = json_of(&stdout);
+        let d = &v["data"];
+        assert_eq!(d["topic"], topic);
+        let cands = d["candidate_explanations"].as_array().unwrap();
+        assert!(!cands.is_empty(), "{topic} needs candidate explanations");
+        for c in cands {
+            let conf = c["confidence"].as_str().unwrap();
+            assert!(
+                ["high", "medium", "low"].contains(&conf),
+                "confidence label"
+            );
+            let statement = c["statement"].as_str().unwrap().to_lowercase();
+            assert!(
+                !statement.contains("is caused by"),
+                "must not assert a cause"
+            );
+            assert!(!statement.contains("proves"), "must not overclaim");
+        }
+        assert!(!d["limitations"].as_array().unwrap().is_empty());
+        assert!(!d["suggested_checks"].as_array().unwrap().is_empty());
+    }
+    let (code, _, _) = run(tmp.path(), &["diagnose", "--topic", "nonsense"]);
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn export_requires_confirmation_unless_redacted() {
+    let tmp = TempDir::new("export");
+    let state = tmp.path();
+    let mut m = spawn_monitor(state, "250");
+    sleep(Duration::from_millis(1400));
+
+    // Unredacted export without --yes must refuse and write nothing.
+    let (code, _, stderr) = run(state, &["export", "--since", "30s"]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("--redact") && stderr.contains("--yes"),
+        "{stderr}"
+    );
+
+    // Redacted export without --yes is allowed and leaks no endpoint literals.
+    let (code, stdout, stderr) = run(
+        state,
+        &["export", "--since", "30s", "--redact", "--format", "json"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let bundle = json_of(&stdout);
+    assert_eq!(bundle["schema_version"], "netlens.export.v1");
+    assert_eq!(bundle["redact_destinations"], true);
+    assert!(!bundle["frames"].as_array().unwrap().is_empty());
+    let blob = serde_json::to_string(&bundle).unwrap();
+    for frame in bundle["frames"].as_array().unwrap() {
+        for p in frame["procs"].as_array().unwrap() {
+            for key in ["remotes", "connecting_remotes"] {
+                if let Some(arr) = p.get(key).and_then(|x| x.as_array()) {
+                    for ep in arr {
+                        let s = ep.as_str().unwrap();
+                        assert!(
+                            s.starts_with("redacted:"),
+                            "{key} endpoint not redacted: {s}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(!blob.contains("192.168."), "private address leaked");
+    // The JSONL variant round-trips records.
+    let (code, stdout, _) = run(
+        state,
+        &["export", "--since", "30s", "--redact", "--format", "jsonl"],
+    );
+    assert_eq!(code, 0);
+    let first: Value = serde_json::from_str(stdout.lines().next().unwrap()).unwrap();
+    assert_eq!(first["record"], "export_meta");
+
+    // --out writes an owner-only file.
+    let out = tmp.path().join("bundle.json");
+    let (code, _, stderr) = run(
+        state,
+        &[
+            "export",
+            "--since",
+            "30s",
+            "--redact",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let _ = m.kill();
+    let _ = m.wait();
+}
+
+#[test]
+fn second_collector_is_refused_by_single_writer_lock() {
+    let tmp = TempDir::new("lock");
+    let state = tmp.path();
+    let mut m = spawn_monitor(state, "250");
+    let hb = state.join("monitor.json");
+    for _ in 0..40 {
+        if hb.exists() {
+            break;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    assert!(hb.exists(), "first monitor never wrote heartbeat");
+    let (code, _, stderr) = run(state, &["monitor", "--interval-ms", "250"]);
+    assert_eq!(code, 2, "second collector must fail: {stderr}");
+    assert!(stderr.contains("another netlens collector"), "{stderr}");
+    // Read-only queries still work while the collector holds the lock.
+    let (code, stdout, stderr) = run(state, &["status", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let status = json_of(&stdout).clone();
+    assert_eq!(status["data"]["monitoring_state"], "running");
+    let _ = m.kill();
+    let _ = m.wait();
+}
+
+#[test]
+fn monitor_collects_history_events_and_heartbeat() {
+    let tmp = TempDir::new("monitor");
+    let state = tmp.path();
+    let mut m = spawn_monitor(state, "250");
+    sleep(Duration::from_millis(1800));
+
+    let (code, stdout, stderr) = run(state, &["status", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let v = json_of(&stdout);
+    assert_eq!(v["data"]["monitoring_state"], "running");
+    assert_eq!(v["data"]["monitor"]["running"], true);
+    assert!(v["data"]["monitor"]["history_samples"].as_u64().unwrap() >= 3);
+    assert_eq!(v["data_source"]["monitor_running"], true);
+    assert_eq!(v["data"]["limits"]["packet_payloads_collected"], false);
+    assert_eq!(v["data"]["privacy"]["network_configuration_changes"], false);
+    assert_eq!(v["data"]["privacy"]["packet_payloads_collected"], false);
+
+    // Collected history is queryable and carries real attribution level.
+    let (_, stdout, _) = run(
+        state,
+        &["processes", "--since", "30s", "--limit", "200", "--json"],
+    );
+    let p = json_of(&stdout);
+    assert_eq!(p["data_source"]["kind"], "history+live_snapshot");
+    assert!(p["data"]["samples_in_window"].as_u64().unwrap() >= 3);
+    assert!(p["data"]["processes"].as_array().unwrap().len() >= 2);
+
+    let (_, stdout, _) = run(state, &["events", "--since", "30s", "--json"]);
+    let e = json_of(&stdout);
+    assert!(
+        e["data"]["derivation"] == "stored_events"
+            || e["data"]["derivation"] == "replayed_from_history",
+        "unexpected derivation: {}",
+        e["data"]["derivation"]
+    );
+
+    // Wait past the pause-free window then confirm heartbeat ages out after kill.
+    let _ = m.kill();
+    let _ = m.wait();
+    sleep(Duration::from_millis(100));
+    let (_, stdout, _) = run(state, &["status", "--json"]);
+    let v = json_of(&stdout);
+    // Freshness depends on interval*4+3s; killed process is detected by pid check?
+    // NetLens uses heartbeat freshness only, so just assert the heartbeat exists.
+    assert!(v["data"]["monitor"]["last_heartbeat"].is_string());
+}
+
+#[test]
+fn queries_are_safe_while_collector_writes() {
+    let tmp = TempDir::new("concurrent");
+    let state = tmp.path();
+    let mut m = spawn_monitor(state, "250");
+    sleep(Duration::from_millis(600));
+
+    let commands: Vec<&[&str]> = vec![
+        &["status", "--json"],
+        &["processes", "--json", "--since", "30s"],
+        &["connections", "--json"],
+        &["events", "--json", "--since", "30s"],
+        &["diagnose", "--topic", "connectivity", "--json"],
+        &["export", "--since", "30s", "--redact", "--format", "json"],
+    ];
+    std::thread::scope(|scope| {
+        for args in commands {
+            scope.spawn(move || {
+                for _ in 0..4 {
+                    let (code, stdout, stderr) = run(state, args);
+                    assert_eq!(code, 0, "{args:?} failed during collection: {stderr}");
+                    let v = json_of(&stdout);
+                    let expected = if args[0] == "export" {
+                        "netlens.export.v1"
+                    } else {
+                        "netlens.query.v1"
+                    };
+                    assert_eq!(v["schema_version"], expected, "{args:?}");
+                    sleep(Duration::from_millis(40));
+                }
+            });
+        }
+    });
+
+    // The collector kept writing valid records the whole time.
+    let (code, stdout, stderr) = run(state, &["status", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let v = json_of(&stdout);
+    assert_eq!(v["data"]["monitoring_state"], "running");
+    assert_eq!(v["data"]["monitor"]["persistence_failures"], 0);
+    let _ = m.kill();
+    let _ = m.wait();
+}
+
+#[test]
+fn monitor_rejects_out_of_range_bounds() {
+    let tmp = TempDir::new("monitor-bounds");
+    let state = tmp.path();
+    for args in [
+        vec!["monitor", "--interval-ms", "249"],
+        vec!["monitor", "--interval-ms", "3600001"],
+        vec!["monitor", "--retention-s", "0"],
+        vec!["monitor", "--retention-s", "86401"],
+        vec!["monitor", "--max-bytes", "1023"],
+        vec!["monitor", "--max-bytes", "1073741825"],
+    ] {
+        let (code, _, stderr) = run(state, &args);
+        assert_eq!(code, 2, "{args:?} must be rejected: {stderr}");
+        assert!(stderr.contains("must be between"), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn killed_collector_is_stale_immediately() {
+    let tmp = TempDir::new("stale");
+    let state = tmp.path();
+    let mut m = spawn_monitor(state, "250");
+    wait_for_heartbeat(state);
+    let _ = m.kill();
+    let _ = m.wait();
+
+    let (code, stdout, stderr) = run(state, &["status", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let v = json_of(&stdout);
+    assert_eq!(v["data"]["monitoring_state"], "not_running");
+    assert_eq!(v["data"]["monitor"]["running"], false);
+    assert_eq!(v["data_source"]["monitor_running"], false);
+    assert!(
+        v["data_source"]["caveats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c.as_str().unwrap().contains("No fresh monitor heartbeat")),
+        "caveats: {}",
+        v["data_source"]["caveats"]
+    );
+    // Queries and redacted export still work with no live collector.
+    let (code, _, stderr) = run(state, &["export", "--since", "30s", "--redact"]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
+fn first_tick_retention_sweep_drops_seeded_old_frames() {
+    let tmp = TempDir::new("retention");
+    let state = tmp.path();
+    let store = Store::at(state);
+    let old_ts = now_ms() - 3_600_000;
+    store.append_frame(&empty_frame(old_ts)).unwrap();
+    drop(store);
+
+    let mut m = spawn_monitor_cfg(state, "250", "1", "1048576");
+    let store = Store::at(state);
+    let mut saw_fresh = false;
+    let mut frames = Vec::new();
+    for _ in 0..60 {
+        frames = store.try_read_frames(0).unwrap();
+        if frames.iter().any(|f| f.ts_ms > old_ts) {
+            saw_fresh = true;
+            break;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    assert!(saw_fresh, "collector never appended a fresh frame");
+    assert!(
+        frames.iter().all(|f| f.ts_ms != old_ts),
+        "old frame survived retention sweep"
+    );
+    let _ = m.kill();
+    let _ = m.wait();
+}
+
+#[test]
+fn corrupt_and_unreadable_state_are_reported() {
+    // Truncated trailing record: readable frames still load, partial is skipped.
+    let tmp = TempDir::new("recovery");
+    let state = tmp.path();
+    let ts = now_ms() - 1000;
+    let mut history = serde_json::to_string(&empty_frame(ts)).unwrap();
+    history.push_str("\n{\"ts_ms\":2999,\"procs\":[\n");
+    fs::write(state.join("history.jsonl"), history).unwrap();
+    let (code, stdout, stderr) = run(state, &["processes", "--since", "30s", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let v = json_of(&stdout);
+    assert_eq!(v["data"]["samples_in_window"], 1);
+    assert_eq!(v["data"]["total_processes"], 0);
+
+    // Unreadable history path: queries succeed and add a caveat.
+    let tmp = TempDir::new("readerror");
+    let state = tmp.path();
+    fs::create_dir(state.join("history.jsonl")).unwrap();
+    let (code, stdout, stderr) = run(state, &["status", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let v = json_of(&stdout);
+    assert!(
+        v["data_source"]["caveats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c
+                .as_str()
+                .unwrap()
+                .contains("State files could not be read")),
+        "caveats: {}",
+        v["data_source"]["caveats"]
+    );
+    let (code, stdout, stderr) = run(state, &["export", "--since", "30s", "--redact"]);
+    assert_eq!(code, 0, "{stderr}");
+    let bundle = json_of(&stdout);
+    assert!(
+        bundle["data_source"]["caveats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c
+                .as_str()
+                .unwrap()
+                .contains("State files could not be read")),
+        "bundle caveats: {}",
+        bundle["data_source"]["caveats"]
+    );
+}
+
+#[test]
+fn redacted_export_removes_urls_from_stored_events() {
+    let tmp = TempDir::new("event-redact");
+    let state = tmp.path();
+    let store = Store::at(state);
+    let ts = now_ms();
+    let mut ev = test_event(ts);
+    ev.title = "Contact https://example.com:8443/path?token=secret failed".into();
+    ev.explanation = "Peer 203.0.113.9:443 and http://[2001:db8::1]:8080/x were seen".into();
+    ev.evidence = vec![netlens::model::EvidenceItem {
+        label: "remote".into(),
+        value: "198.51.100.4:443".into(),
+    }];
+    store.append_event(&ev).unwrap();
+    drop(store);
+
+    let (code, stdout, stderr) = run(state, &["export", "--since", "30s", "--redact"]);
+    assert_eq!(code, 0, "{stderr}");
+    let bundle = json_of(&stdout);
+    assert_eq!(bundle["events"].as_array().unwrap().len(), 1);
+    for leak in [
+        "example.com",
+        "secret",
+        "203.0.113.9",
+        "198.51.100.4",
+        "2001:db8",
+        "8443",
+        "8080",
+        "https://",
+        "http://",
+    ] {
+        assert!(!stdout.contains(leak), "leaked {leak}: {stdout}");
+    }
+    assert!(stdout.contains("redacted:"), "{stdout}");
+}
+
+#[test]
+fn read_only_queries_do_not_modify_existing_state() {
+    let tmp = TempDir::new("readonly-state");
+    let state = tmp.path();
+    let store = Store::at(state);
+    store.append_frame(&empty_frame(now_ms())).unwrap();
+    store.append_event(&test_event(now_ms())).unwrap();
+    drop(store);
+    let snapshot = || -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut map = BTreeMap::new();
+        for entry in fs::read_dir(state).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                map.insert(path.clone(), fs::read(&path).unwrap());
+            }
+        }
+        map
+    };
+    let before = snapshot();
+    assert!(before.contains_key(&state.join("history.jsonl")));
+    assert!(before.contains_key(&state.join("events.jsonl")));
+    for args in [
+        vec!["status", "--json"],
+        vec!["processes", "--since", "30s", "--json"],
+        vec!["connections", "--json"],
+        vec!["events", "--since", "30s", "--json"],
+        vec!["diagnose", "--topic", "slow", "--json"],
+        vec!["export", "--since", "30s", "--redact"],
+    ] {
+        let (code, _, stderr) = run(state, &args);
+        assert_eq!(code, 0, "{args:?}: {stderr}");
+    }
+    assert_eq!(snapshot(), before, "read-only queries changed state files");
+}

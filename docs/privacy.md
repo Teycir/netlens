@@ -1,0 +1,95 @@
+# Privacy and data handling
+
+## What NetLens reads
+
+- `/proc/net/tcp`, `tcp6`, `udp`, `udp6`, `/proc/net/dev`
+- `/proc/<pid>` directory metadata (UID), `/proc/<pid>/comm`, `/proc/<pid>/stat` field 22 (start time) and `/proc/<pid>/fd/*` symlinks (to map socket inodes to PIDs)
+- `/proc` process listing for PID names and existence checks
+
+It does **not** read packet contents, does not capture traffic, does not query
+DNS, and does not inspect TLS or application data.
+
+## What NetLens stores (only when `monitor`/`tui` runs)
+
+Under the state directory (`NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` >
+`$HOME/.local/state/netlens`):
+
+- `history.jsonl` — compact frames: timestamp, per-interface byte counters,
+  interface rates, per-process connection counts and (bounded) remote endpoints,
+  attribution quality counters. No payloads, no command lines, no full
+  connection tables beyond bounded remotes (`MAX_REMOTES_PER_PROCESS = 32`).
+  Ambiguous shared sockets keep at most `MAX_OWNER_CANDIDATES = 32` candidate
+  owners and set `owner_candidates_truncated` when more existed.
+- `events.jsonl` — derived heuristic events with their evidence (which may
+  include remote endpoints).
+- `latest.json` — latest compact snapshot for instant reads.
+- `monitor.json` — collector heartbeat: pid, interval, retention, counts.
+- `exports/` — redacted bundles written from the TUI (`e`).
+
+History and events are each capped by size (`--max-bytes`, default 8 MiB) and
+retention (`--retention-s`, default 3600s). The collector validates explicit
+bounds: interval 250 ms-1 h, retention 1-86400 s, max bytes 1 KiB-1 GiB.
+The cap is per file, not a combined total for all state files. The collector
+enforces it before every append by trimming older records to make room for the
+serialized record, so successful collector operations under the single-writer
+model do not exceed the cap. This assumes normal filesystem behavior and no
+external edits to state files. Records that alone exceed the cap are skipped
+(`limited` is reported when detail is omitted). Age trimming runs on the first
+collector tick and at least every 30 seconds of wall time; after a failed
+sweep, the next tick retries it. Persistence failures are counted and exposed in
+the heartbeat and status; a frame counter increases only after a successful
+history write.
+
+## Local file protection and single collector
+
+Because history, events, latest snapshots, and export files can contain remote
+endpoints, the state directory is created/tightened to mode `0700` and state and
+export files are created with mode `0600` (owner-only). `--out` export files
+are also written `0600`.
+
+`monitor` and `tui` take an advisory lock (`monitor.lock`) in the state
+directory. A second collector exits with an error instead of interleaving
+writes; read-only query commands remain usable alongside the running collector.
+A heartbeat is considered stale immediately if its PID no longer exists, not
+only after the timeout window. Heartbeats also carry the collector start time:
+a recycled PID with another start time is stale, and future-dated heartbeat
+timestamps after a clock rollback are rejected.
+
+## Redaction
+
+`export --redact` (and every TUI export) replaces endpoints with
+`redacted:<class>` tokens such as `redacted:private` or `redacted:public` (classes: `loopback`, `unspecified`, `private`, `link_local`, `multicast`, `public`, `hostname_or_unknown`),
+including destinations in event titles, explanations, and every evidence value.
+Redaction scans endpoint-shaped tokens regardless of the evidence label, so new
+event types and prose cannot bypass it. Bare IP addresses are also replaced.
+URLs with a host (`scheme://host/path`, `scheme://host:port/path`, bracketed
+IPv6, userinfo, query strings, and malformed ports) are replaced as a whole
+with `redacted:<class>`. `redact_destinations: true` is recorded in the bundle.
+Redaction is best-effort pattern matching, not a complete URL parser, and is
+not a guarantee of destination anonymity. Review redacted exports before
+sharing them outside your trust boundary.
+
+The redactor classifies the address and drops the port and literal address. A
+device's own interface addresses, PIDs, process names, and timestamps remain —
+they are not endpoints.
+
+Ambiguous sockets shared by multiple processes are kept out of per-process
+statistics. Their connections list `owner_candidates` (bounded) and have no
+exclusive `pid`/`process`; coverage reports them separately.
+
+## Unredacted export
+
+`netlens export` without `--redact` refuses unless `--yes` is passed. Intended
+for an operator deliberately troubleshooting; treat the output as sensitive
+(it contains remote IP addresses, ports, PIDs, and process names).
+
+## Unattributed sockets
+
+The collector records a PID's start time before reading its file descriptors
+and checks it again after. If the PID exits or is reused during the scan, all
+of that scan's owners are discarded instead of being attributed to the wrong
+identity. When unprivileged, processes owned by other users are skipped before their
+`/proc/<pid>/fd` is opened and counted in `pids_permission_denied`. Kernel sockets, closed owners,
+and skipped sockets are counted as `unattributed` and
+their endpoints may still appear in connection listings without a process.
+Attribution quality is always reported alongside results (`full` / `partial` / `none`).

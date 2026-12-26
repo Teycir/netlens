@@ -1,0 +1,774 @@
+//! Linux `/proc` collectors. Read-only: this module never writes, never runs
+//! external commands, and never opens packet sockets.
+
+use crate::model::*;
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::os::unix::fs::MetadataExt;
+
+/// Maximum distinct remote endpoints kept per process (bounds output size).
+pub const MAX_REMOTES_PER_PROCESS: usize = 32;
+/// Cap how many PIDs are inspected per sample so a pathological PID table
+/// cannot make a sample unbounded.
+pub const MAX_PIDS_PER_SAMPLE: usize = 8192;
+/// Maximum candidate owners retained for one ambiguous socket.
+pub const MAX_OWNER_CANDIDATES: usize = 32;
+/// Maximum PIDs listed inline in the ambiguity reason string.
+const MAX_REASON_PIDS: usize = 8;
+
+/// Raw record parsed from `/proc/net/{tcp,tcp6,udp,udp6}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawSocket {
+    pub proto: String,
+    pub local: String,
+    pub remote: Option<String>,
+    pub state: String,
+    pub inode: u64,
+    pub uid: u32,
+}
+
+pub fn effective_uid() -> u32 {
+    fs::metadata("/proc/self")
+        .map(|m| m.uid())
+        .unwrap_or(u32::MAX)
+}
+
+/// Decode the kernel's little-endian hex IPv4 `AABBCCDD:PORT`.
+pub fn decode_v4(addr_hex: &str, port_hex: &str) -> Option<String> {
+    if addr_hex.len() != 8 || port_hex.len() != 4 {
+        return None;
+    }
+    let v = u32::from_str_radix(addr_hex, 16).ok()?;
+    // /proc prints the address word in host byte order; recover the memory
+    // bytes in network order directly.
+    let ip = Ipv4Addr::from(v.to_ne_bytes());
+    let port = u16::from_str_radix(port_hex, 16).ok()?;
+    Some(format!("{ip}:{port}"))
+}
+
+/// Decode the kernel's IPv6 representation: four 32-bit words, each written
+/// in host byte order (little-endian on the platforms NetLens targets).
+pub fn decode_v6(addr_hex: &str, port_hex: &str) -> Option<String> {
+    if addr_hex.len() != 32 || port_hex.len() != 4 {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    for word in 0..4 {
+        let chunk = &addr_hex[word * 8..word * 8 + 8];
+        let w = u32::from_str_radix(chunk, 16).ok()?;
+        bytes[word * 4..word * 4 + 4].copy_from_slice(&w.to_ne_bytes());
+    }
+    let ip = Ipv6Addr::from(bytes);
+    let port = u16::from_str_radix(port_hex, 16).ok()?;
+    Some(format!("[{ip}]:{port}"))
+}
+
+pub fn state_name(code: &str, is_udp: bool) -> String {
+    let base = match code {
+        "01" => "established",
+        "02" => "syn_sent",
+        "03" => "syn_recv",
+        "04" => "fin_wait1",
+        "05" => "fin_wait2",
+        "06" => "time_wait",
+        "07" => {
+            if is_udp {
+                "unconnected"
+            } else {
+                "close"
+            }
+        }
+        "08" => "close_wait",
+        "09" => "last_ack",
+        "0A" => "listen",
+        "0B" => "closing",
+        "0C" => "new_syn_recv",
+        _ => "unknown",
+    };
+    base.to_string()
+}
+
+fn is_unspecified(endpoint: &str) -> bool {
+    endpoint.starts_with("0.0.0.0:") || endpoint.starts_with("[::]:")
+}
+
+/// Parse one `/proc/net/*` table. Malformed lines are skipped, never fatal.
+pub fn parse_net_table(content: &str, proto: &str) -> Vec<RawSocket> {
+    let is_v6 = proto.ends_with('6');
+    let is_udp = proto.starts_with("udp");
+    let decode = if is_v6 { decode_v6 } else { decode_v4 };
+    let mut out = Vec::new();
+    for line in content.lines().skip(1) {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 10 {
+            continue;
+        }
+        let (Some(local), Some(remote)) = (
+            f[1].split_once(':').and_then(|(a, p)| decode(a, p)),
+            f[2].split_once(':').and_then(|(a, p)| decode(a, p)),
+        ) else {
+            continue;
+        };
+        let state = state_name(f[3], is_udp);
+        let remote = if is_unspecified(&remote) || state == "listen" {
+            None
+        } else {
+            Some(remote)
+        };
+        let inode = f[9].parse::<u64>().unwrap_or(0);
+        let uid = f[7].parse::<u32>().unwrap_or(0);
+        out.push(RawSocket {
+            proto: proto.to_string(),
+            local,
+            remote,
+            state,
+            inode,
+            uid,
+        });
+    }
+    out
+}
+
+fn read_net_table(name: &str) -> Vec<RawSocket> {
+    let path = format!("/proc/net/{name}");
+    match fs::read_to_string(&path) {
+        Ok(s) => parse_net_table(&s, name),
+        Err(_) => Vec::new(),
+    }
+}
+
+pub fn read_all_sockets() -> Vec<RawSocket> {
+    let mut v = Vec::new();
+    for t in ["tcp", "tcp6", "udp", "udp6"] {
+        v.extend(read_net_table(t));
+    }
+    v
+}
+
+/// Parse `/proc/net/dev`.
+pub fn parse_net_dev(content: &str) -> Vec<IfaceSample> {
+    let mut out = Vec::new();
+    for line in content.lines().skip(2) {
+        let Some((name, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        if f.len() < 9 {
+            continue;
+        }
+        out.push(IfaceSample {
+            name: name.trim().to_string(),
+            rx_bytes: f[0].parse().unwrap_or(0),
+            tx_bytes: f[8].parse().unwrap_or(0),
+        });
+    }
+    out
+}
+
+pub fn read_ifaces() -> Vec<IfaceSample> {
+    fs::read_to_string("/proc/net/dev")
+        .map(|s| parse_net_dev(&s))
+        .unwrap_or_default()
+}
+
+/// Result of walking `/proc/<pid>/fd`.
+struct FdScan {
+    /// inode -> unique owning (pid, name, start_time_ticks) tuples
+    owners: HashMap<u64, Vec<(u32, String, u64)>>,
+    pids_scanned: u32,
+    pids_fd_visible: u32,
+    pids_permission_denied: u32,
+}
+
+fn process_name(pid: u32) -> String {
+    fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|s| s.trim().trim_end_matches(')').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+/// Parse field 22 (starttime) from `/proc/<pid>/stat`; comm can contain spaces
+/// and parentheses, so fields after the final ')' are used.
+pub fn parse_start_time_stat(stat: &str) -> Option<u64> {
+    let idx = stat.rfind(')')?;
+    stat[idx + 1..].split_whitespace().nth(19)?.parse().ok()
+}
+
+pub(crate) fn process_start_time(pid: u32) -> u64 {
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| parse_start_time_stat(&s))
+        .unwrap_or(0)
+}
+
+fn add_owner(
+    owners: &mut HashMap<u64, Vec<(u32, String, u64)>>,
+    inode: u64,
+    owner: (u32, String, u64),
+) {
+    let list = owners.entry(inode).or_default();
+    // A process can hold the same socket inode through duplicated FDs; that is
+    // not shared ownership and must not be reported as ambiguous.
+    if !list.contains(&owner) {
+        list.push(owner);
+    }
+}
+
+fn pid_identity(pid: u32) -> Option<(String, u64)> {
+    let start = process_start_time(pid);
+    if start == 0 {
+        return None;
+    }
+    Some((process_name(pid), start))
+}
+
+fn identity_unchanged(pid: u32, start_time_ticks: u64) -> bool {
+    start_time_ticks != 0 && process_start_time(pid) == start_time_ticks
+}
+
+fn scan_fds(euid: u32) -> FdScan {
+    let mut scan = FdScan {
+        owners: HashMap::new(),
+        pids_scanned: 0,
+        pids_fd_visible: 0,
+        pids_permission_denied: 0,
+    };
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return scan;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if scan.pids_scanned as usize >= MAX_PIDS_PER_SAMPLE {
+            break;
+        }
+        scan.pids_scanned += 1;
+        // Other users' `/proc/<pid>/fd` directories are normally unreadable;
+        // skip them without attempting the read_dir syscall.
+        if euid != 0
+            && euid != u32::MAX
+            && fs::metadata(format!("/proc/{pid}"))
+                .map(|m| m.uid() != euid)
+                .unwrap_or(true)
+        {
+            scan.pids_permission_denied += 1;
+            continue;
+        }
+        let fd_dir = format!("/proc/{pid}/fd");
+        let Ok(fds) = fs::read_dir(&fd_dir) else {
+            scan.pids_permission_denied += 1;
+            continue;
+        };
+        scan.pids_fd_visible += 1;
+        // Record identity before reading fds, and verify it again afterwards.
+        // If the PID exits and is reused mid-scan, its fds are discarded.
+        let Some((pname, start)) = pid_identity(pid) else {
+            scan.pids_permission_denied += 1;
+            continue;
+        };
+        let mut inodes = Vec::new();
+        for fd in fds.flatten() {
+            let Ok(link) = fs::read_link(fd.path()) else {
+                continue;
+            };
+            let Some(s) = link.to_str() else { continue };
+            let Some(inode) = s
+                .strip_prefix("socket:[")
+                .and_then(|r| r.strip_suffix(']'))
+                .and_then(|n| n.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            inodes.push(inode);
+        }
+        if !identity_unchanged(pid, start) {
+            continue;
+        }
+        for inode in inodes {
+            add_owner(&mut scan.owners, inode, (pid, pname.clone(), start));
+        }
+    }
+    scan
+}
+
+/// Documented connection-activity score. Never bytes.
+pub fn activity_score(established: u32, connecting: u32, other_non_listening: u32) -> u32 {
+    established
+        .saturating_mul(2)
+        .saturating_add(connecting.saturating_mul(3))
+        .saturating_add(other_non_listening)
+}
+
+/// Collect one point-in-time snapshot. Pure read of `/proc`.
+fn capped_keys(map: BTreeMap<String, ()>, truncated: &mut bool) -> Vec<String> {
+    let mut keys: Vec<String> = map.into_keys().collect();
+    if keys.len() > MAX_REMOTES_PER_PROCESS {
+        *truncated = true;
+        keys.truncate(MAX_REMOTES_PER_PROCESS);
+    }
+    keys
+}
+
+pub fn collect_snapshot(ts_ms: i64) -> Snapshot {
+    let euid = effective_uid();
+    let raw = read_all_sockets();
+    // Filter out zero-inode kernel rows from attribution scan lookups naturally.
+    let scan = scan_fds(euid);
+    build_snapshot(ts_ms, raw, scan, euid, read_ifaces())
+}
+
+fn build_snapshot(
+    ts_ms: i64,
+    raw: Vec<RawSocket>,
+    mut scan: FdScan,
+    euid: u32,
+    ifaces: Vec<IfaceSample>,
+) -> Snapshot {
+    // Stable owner order makes ambiguous attribution deterministic.
+    for owners in scan.owners.values_mut() {
+        owners.sort();
+    }
+
+    let mut connections = Vec::with_capacity(raw.len());
+    let mut cov = Coverage {
+        pids_scanned: scan.pids_scanned,
+        pids_fd_visible: scan.pids_fd_visible,
+        pids_permission_denied: scan.pids_permission_denied,
+        ..Default::default()
+    };
+
+    // pid -> aggregate
+    struct Agg {
+        start_time_ticks: u64,
+        name: String,
+        sockets: u32,
+        established: u32,
+        connecting: u32,
+        listening: u32,
+        other: u32,
+        remotes: BTreeMap<String, ()>,
+        connecting_remotes: BTreeMap<String, ()>,
+    }
+    let mut aggs: BTreeMap<(u32, u64), Agg> = BTreeMap::new();
+
+    for s in &raw {
+        let (
+            attribution,
+            pid,
+            pname,
+            start_time_ticks,
+            reason,
+            owner_candidates,
+            owner_candidates_truncated,
+        ) = if s.inode == 0 {
+            (
+                Attribution::Unattributed,
+                None,
+                None,
+                0,
+                Some("kernel_owned_or_unnamed_inode".to_string()),
+                Vec::new(),
+                false,
+            )
+        } else {
+            match scan.owners.get(&s.inode) {
+                Some(v) if v.len() == 1 => (
+                    Attribution::Attributed,
+                    Some(v[0].0),
+                    Some(v[0].1.clone()),
+                    v[0].2,
+                    None,
+                    Vec::new(),
+                    false,
+                ),
+                Some(v) if v.len() > 1 => {
+                    let (candidates, candidates_truncated) = owner_candidates(v);
+                    let ids: Vec<String> = v
+                        .iter()
+                        .take(MAX_REASON_PIDS)
+                        .map(|(pid, _, _)| pid.to_string())
+                        .collect();
+                    let mut reason = format!("shared_fd_between_pids:{}", ids.join(","));
+                    if v.len() > MAX_REASON_PIDS {
+                        reason.push_str(&format!(",+{}_more", v.len() - MAX_REASON_PIDS));
+                    }
+                    (
+                        Attribution::Ambiguous,
+                        None,
+                        None,
+                        0,
+                        Some(reason),
+                        candidates,
+                        candidates_truncated,
+                    )
+                }
+                _ => {
+                    let reason = if s.uid != euid {
+                        format!("owned_by_other_uid:{}", s.uid)
+                    } else if scan.pids_permission_denied > 0 {
+                        "owner_fd_not_visible_some_pids_unreadable".to_string()
+                    } else {
+                        "owner_fd_not_found".to_string()
+                    };
+                    (
+                        Attribution::Unattributed,
+                        None,
+                        None,
+                        0,
+                        Some(reason),
+                        Vec::new(),
+                        false,
+                    )
+                }
+            }
+        };
+        match attribution {
+            Attribution::Attributed => cov.sockets_attributed += 1,
+            Attribution::Ambiguous => cov.sockets_ambiguous += 1,
+            Attribution::Unattributed => cov.sockets_unattributed += 1,
+        }
+        cov.sockets_total += 1;
+
+        if let (Some(pid), Some(pname)) = (pid, pname.clone()) {
+            let agg = aggs.entry((pid, start_time_ticks)).or_insert_with(|| Agg {
+                start_time_ticks,
+                name: pname.clone(),
+                sockets: 0,
+                established: 0,
+                connecting: 0,
+                listening: 0,
+                other: 0,
+                remotes: BTreeMap::new(),
+                connecting_remotes: BTreeMap::new(),
+            });
+            agg.sockets += 1;
+            let is_connecting =
+                matches!(s.state.as_str(), "syn_sent" | "syn_recv" | "new_syn_recv");
+            match s.state.as_str() {
+                "established" => agg.established += 1,
+                _ if is_connecting => agg.connecting += 1,
+                "listen" | "unconnected" => agg.listening += 1,
+                _ => agg.other += 1,
+            }
+            if let Some(r) = &s.remote {
+                agg.remotes.insert(r.clone(), ());
+                if is_connecting {
+                    agg.connecting_remotes.insert(r.clone(), ());
+                }
+            }
+        }
+
+        connections.push(Connection {
+            protocol: s.proto.clone(),
+            local: s.local.clone(),
+            remote: s.remote.clone(),
+            state: s.state.clone(),
+            inode: s.inode,
+            pid,
+            start_time_ticks: pid.map(|_| start_time_ticks),
+            process: pname,
+            attribution,
+            attribution_reason: reason,
+            owner_candidates,
+            owner_candidates_truncated,
+        });
+    }
+
+    let mut processes = Vec::with_capacity(aggs.len());
+    for ((pid, _start), a) in aggs {
+        let mut truncated = false;
+        let remotes = capped_keys(a.remotes, &mut truncated);
+        let connecting_remotes = capped_keys(a.connecting_remotes, &mut truncated);
+        processes.push(ProcInfo {
+            pid,
+            start_time_ticks: a.start_time_ticks,
+            name: a.name,
+            sockets: a.sockets,
+            established: a.established,
+            connecting: a.connecting,
+            listening: a.listening,
+            activity: activity_score(a.established, a.connecting, a.other),
+            remotes,
+            connecting_remotes,
+            remotes_truncated: truncated,
+        });
+    }
+    processes.sort_by(|x, y| {
+        y.activity
+            .cmp(&x.activity)
+            .then(y.sockets.cmp(&x.sockets))
+            .then(x.pid.cmp(&y.pid))
+    });
+
+    cov.note = if cov.pids_permission_denied > 0 {
+        "Some processes could not be inspected; their sockets appear as unattributed.".into()
+    } else {
+        "All readable processes were inspected; unattributed sockets are typically kernel or "
+            .to_string()
+            + "closed-owner sockets."
+    };
+
+    Snapshot {
+        ts_ms,
+        ifaces,
+        connections,
+        processes,
+        coverage: cov,
+    }
+}
+
+/// Read NetLens' own RSS and CPU ticks from `/proc/self`.
+pub fn self_usage() -> SelfUsage {
+    let rss_kib = fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| {
+            s.split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse::<u64>().ok())
+        })
+        .map(|pages| pages * 4);
+    let (u, s) = fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|stat| {
+            // comm may contain spaces/parens; fields after the last ')' are stable.
+            let idx = stat.rfind(')')?;
+            let rest: Vec<&str> = stat[idx + 1..].split_whitespace().collect();
+            // rest[0] is state (field 3); utime is field 14 -> rest[11], stime -> rest[12]
+            Some((
+                rest.get(11)?.parse::<u64>().ok()?,
+                rest.get(12)?.parse::<u64>().ok()?,
+            ))
+        })
+        .unzip();
+    SelfUsage {
+        rss_kib,
+        cpu_ticks_user: u,
+        cpu_ticks_system: s,
+        note: "Self-reported from /proc/self; ticks are USER_HZ units (typically 100 Hz).",
+    }
+}
+
+/// Build a bounded candidate list. Returns the candidates and whether the
+/// owner list was truncated.
+fn owner_candidates(owners: &[(u32, String, u64)]) -> (Vec<OwnerIdentity>, bool) {
+    let truncated = owners.len() > MAX_OWNER_CANDIDATES;
+    let list = owners
+        .iter()
+        .take(MAX_OWNER_CANDIDATES)
+        .map(|(pid, name, start)| OwnerIdentity {
+            pid: *pid,
+            start_time_ticks: *start,
+            process: name.clone(),
+        })
+        .collect();
+    (list, truncated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_v4_loopback_hex() {
+        assert_eq!(
+            decode_v4("0100007F", "1F90").as_deref(),
+            Some("127.0.0.1:8080")
+        );
+        assert_eq!(decode_v4("00000000", "0000").as_deref(), Some("0.0.0.0:0"));
+    }
+
+    #[test]
+    fn decodes_v6_loopback_hex() {
+        assert_eq!(
+            decode_v6("00000000000000000000000001000000", "0050").as_deref(),
+            Some("[::1]:80")
+        );
+    }
+
+    #[test]
+    fn parses_net_table_rows() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+ 0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0 0\n\
+ 1: 0100007F:1F90 0100007F:0050 01 00000000:00000000 00:00000000 00000000  1000        0 4243 1 0 0\n\
+ garbage line\n";
+        let rows = parse_net_table(table, "tcp");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].state, "listen");
+        assert_eq!(rows[0].remote, None);
+        assert_eq!(rows[0].inode, 4242);
+        assert_eq!(rows[1].state, "established");
+        assert_eq!(rows[1].remote.as_deref(), Some("127.0.0.1:80"));
+    }
+
+    #[test]
+    fn parses_net_dev() {
+        let dev = "Inter-|   Receive                                                |  Transmit\n\
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n\
+    lo: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n\
+  eth0: 500 5 0 0 0 0 0 0 700 7 0 0 0 0 0 0\n";
+        let v = parse_net_dev(dev);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1].name, "eth0");
+        assert_eq!(v[1].rx_bytes, 500);
+        assert_eq!(v[1].tx_bytes, 700);
+    }
+
+    #[test]
+    fn activity_score_is_weighted_not_bytes() {
+        assert_eq!(activity_score(1, 1, 0), 5);
+        assert_eq!(activity_score(0, 0, 0), 0);
+    }
+
+    #[test]
+    fn parses_starttime_field_after_comm() {
+        let tail: Vec<String> = (3..=22)
+            .map(|n| {
+                if n == 22 {
+                    "424242".into()
+                } else {
+                    n.to_string()
+                }
+            })
+            .collect();
+        let stat = format!("123 (odd ) name) {}", tail.join(" "));
+        assert_eq!(parse_start_time_stat(&stat), Some(424242));
+        assert_eq!(parse_start_time_stat("malformed"), None);
+        assert!(process_start_time(std::process::id()) > 0);
+    }
+
+    #[test]
+    fn ambiguous_candidates_include_every_owner_and_identity() {
+        let owners = vec![
+            (10, "a".to_string(), 100),
+            (11, "b".to_string(), 200),
+            (12, "c".to_string(), 300),
+        ];
+        let (c, truncated) = owner_candidates(&owners);
+        assert_eq!(c.len(), 3);
+        assert!(!truncated);
+        assert_eq!(
+            c[2],
+            OwnerIdentity {
+                pid: 12,
+                start_time_ticks: 300,
+                process: "c".into()
+            }
+        );
+    }
+
+    #[test]
+    fn owner_candidates_are_capped_and_flag_truncation() {
+        let owners: Vec<_> = (0..MAX_OWNER_CANDIDATES + 5)
+            .map(|i| (i as u32 + 1, format!("p{i}"), i as u64 + 10))
+            .collect();
+        let (c, truncated) = owner_candidates(&owners);
+        assert_eq!(c.len(), MAX_OWNER_CANDIDATES);
+        assert!(truncated);
+        assert_eq!(c[MAX_OWNER_CANDIDATES - 1].pid, MAX_OWNER_CANDIDATES as u32);
+    }
+
+    #[test]
+    fn process_identity_must_match_before_and_after_scan() {
+        let pid = std::process::id();
+        let start = process_start_time(pid);
+        assert!(identity_unchanged(pid, start));
+        assert!(!identity_unchanged(pid, start + 1));
+        assert!(!identity_unchanged(pid, 0));
+        assert!(!identity_unchanged(u32::MAX, 1));
+    }
+
+    #[test]
+    fn duplicate_fd_owner_is_not_ambiguous() {
+        let mut owners = HashMap::new();
+        let owner = (42u32, "curl".to_string(), 99u64);
+        add_owner(&mut owners, 777, owner.clone());
+        add_owner(&mut owners, 777, owner);
+        assert_eq!(owners.get(&777).map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn caps_both_remote_lists_and_marks_truncation() {
+        let fill = |count: usize| {
+            (0..count)
+                .map(|i| (format!("198.51.100.{}:{}", (i % 200) + 1, 1000 + i), ()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut truncated = false;
+        let remotes = capped_keys(fill(MAX_REMOTES_PER_PROCESS + 1), &mut truncated);
+        assert_eq!(remotes.len(), MAX_REMOTES_PER_PROCESS);
+        assert!(truncated);
+
+        let mut connecting_truncated = false;
+        let connecting = capped_keys(fill(MAX_REMOTES_PER_PROCESS + 1), &mut connecting_truncated);
+        assert_eq!(connecting.len(), MAX_REMOTES_PER_PROCESS);
+        assert!(connecting_truncated);
+    }
+
+    #[test]
+    fn ambiguous_sockets_do_not_enter_process_statistics() {
+        let raw = vec![
+            RawSocket {
+                proto: "tcp".into(),
+                local: "127.0.0.1:1".into(),
+                remote: Some("198.51.100.1:443".into()),
+                state: "established".into(),
+                inode: 100,
+                uid: 1000,
+            },
+            RawSocket {
+                proto: "tcp".into(),
+                local: "127.0.0.1:2".into(),
+                remote: Some("198.51.100.2:443".into()),
+                state: "established".into(),
+                inode: 200,
+                uid: 1000,
+            },
+        ];
+        let mut owners = HashMap::new();
+        owners.insert(
+            100,
+            vec![
+                (10u32, "a".to_string(), 1u64),
+                (11u32, "b".to_string(), 2u64),
+            ],
+        );
+        owners.insert(200, vec![(10u32, "a".to_string(), 1u64)]);
+        let scan = FdScan {
+            owners,
+            pids_scanned: 2,
+            pids_fd_visible: 2,
+            pids_permission_denied: 0,
+        };
+        let snap = build_snapshot(123, raw, scan, 1000, vec![]);
+        let shared = &snap.connections[0];
+        assert_eq!(shared.attribution, Attribution::Ambiguous);
+        assert_eq!(shared.pid, None);
+        assert_eq!(shared.process, None);
+        assert_eq!(shared.start_time_ticks, None);
+        assert_eq!(shared.owner_candidates.len(), 2);
+        assert!(!shared.owner_candidates_truncated);
+        let unique = &snap.connections[1];
+        assert_eq!(unique.attribution, Attribution::Attributed);
+        assert_eq!(unique.pid, Some(10));
+        assert_eq!(snap.coverage.sockets_ambiguous, 1);
+        assert_eq!(snap.coverage.sockets_attributed, 1);
+        // Process 10 owns only the exclusive socket; the shared socket adds nothing.
+        assert_eq!(snap.processes.len(), 1);
+        assert_eq!(snap.processes[0].pid, 10);
+        assert_eq!(snap.processes[0].sockets, 1);
+        assert_eq!(snap.processes[0].established, 1);
+        assert_eq!(snap.processes[0].activity, 2);
+    }
+
+    #[test]
+    fn live_snapshot_has_no_payload_fields() {
+        let s = collect_snapshot(0);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("payload"));
+        assert!(!json.contains("payload_bytes"));
+    }
+}

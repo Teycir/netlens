@@ -1,0 +1,136 @@
+# Agent interface
+
+Every read-only query prints one JSON object (the **envelope**) to stdout when
+`--json` is passed. Diagnostics go to stderr. Exit code `0` on success, `2` on
+usage/validation errors (e.g. `--since` beyond 24h or an unparseable duration).
+Queries never create or modify the state directory.
+
+## JSON Schemas
+
+- Query envelope and per-command `data`: [`schema/netlens.query.v1.schema.json`](schema/netlens.query.v1.schema.json)
+- Export bundle (and JSONL frame/event shapes): [`schema/netlens.export.v1.schema.json`](schema/netlens.export.v1.schema.json)
+
+Both use JSON Schema draft 2020-12. Tests validate live CLI output against them,
+including the `export_meta` JSONL record and the `frame` / `event` record
+discriminators. State-file read errors appear as `data_source.caveats`.
+
+## JSONL export records
+
+JSONL exports start with one `{"record":"export_meta",...}` line validated by
+`$defs.exportMeta`. Each later line has string `record` equal to `frame` or
+`event` and must match `$defs.jsonlFrame` or `$defs.jsonlEvent`.
+
+## Envelope (`schema_version: "netlens.query.v1"`)
+
+```json
+{
+  "schema_version": "netlens.query.v1",
+  "generated_at": "2026-12-26T18:26:05Z",
+  "command": "status",
+  "query": { "since_s": 600 },
+  "data_source": {
+    "kind": "history+live_snapshot",
+    "history_window_s": 600,
+    "oldest_sample": "2026-12-26T18:16:05Z",
+    "newest_sample": "2026-12-26T18:26:05Z",
+    "monitor_running": true,
+    "caveats": []
+  },
+  "units": {
+    "rates": "bytes_per_second",
+    "durations": "seconds",
+    "timestamps": "ISO-8601 UTC; internal ts_ms is unix epoch milliseconds",
+    "activity": "connection_activity_score (NOT bytes; per-process byte counters are not read)"
+  },
+  "attribution": {
+    "level": "partial",
+    "sockets_attributed": 34,
+    "sockets_unattributed": 20,
+    "sockets_ambiguous": 0,
+    "caveats": ["..."]
+  },
+  "data": { }
+}
+```
+
+- `data_source.kind`: `history+live_snapshot`, `live_snapshot`, or `none`.
+- `data_source.caveats`: reasons to distrust completeness (no history, stale
+  heartbeat, history window narrower than requested, etc.).
+- `attribution.level`: `full` | `partial` | `none`; `level != "full"` means
+  unattributed sockets exist and per-process views are incomplete.
+
+## `status --json` → `data`
+
+- `monitoring_state`: `not_running` | `running` | `paused` | `limited`
+- `monitor`: `{ running, pid, started_at, last_heartbeat, heartbeat_age_s, interval_ms, retention_s, history_samples, history_bytes, persistence_failures, last_persistence_error, last_persist_ok }` (`persistence_failures` counts failed writes, `last_persistence_error` is the latest error or null, `last_persist_ok` is the last tick whose data writes, including the heartbeat write, all succeeded or null)
+- `rates`: array of per-interface `{ name, rx_bytes_per_s, tx_bytes_per_s }` from the latest two samples
+- `totals`: `{ connections_total, established, connecting, ... }` for the latest sample
+- `coverage`, `permissions`: probe scope and whether other users' processes were readable
+- `self_usage`: NetLens' own RSS / CPU usage
+- `limits`: `{ max_query_window_s, default_query_window_s, default_limit, max_limit, max_history_bytes, max_remotes_per_process, max_history_frames_read, packet_payloads_collected: false }` (`max_history_bytes` is the cap of each file: `history.jsonl` and `events.jsonl`; collector CLI bounds are interval 250 ms-1 h, retention 1-86400 s, max bytes 1 KiB-1 GiB)
+- `privacy`: `{ packet_payloads_collected: false, stores_destination_addresses, export_redaction_available, network_configuration_changes: false, note }`
+
+## `processes --json` → `data`
+
+`--sort-by activity|traffic|connections|pid|name` (`traffic` is an alias for
+`activity`), `--limit` clamped to 500, optional `--process` filter.
+
+- `window_s`, `sort_by`: resolved sort key, `truncated`
+- `samples_in_window`: number of frames in the window
+- `total_processes`: total before limit
+- `processes[]`: `{ pid, start_time_ticks, name, latest_activity, peak_activity, latest_sockets, latest_established, latest_connecting, latest_listening, samples_present, samples_in_window, first_seen, last_seen, remote_endpoints, remote_endpoints_truncated, activity_unit }`
+  (`start_time_ticks` is `/proc/<pid>/stat` field 22; samples with the same PID but a different start time are kept as separate processes)
+- `activity_note`: explains the score is connection activity, not bytes
+
+## `connections --json` → `data`
+
+Filters: `--process <pid|name>` (exact, name case-insensitive),
+`--state <kernel state>` (exact, case-insensitive: `established`, `syn_sent`,
+`listen`, `unconnected`, ...), `--protocol <tcp|tcp6|udp|udp6|raw|...>`, `--limit`
+clamped to 500.
+
+- `snapshot_at`, `snapshot_age_s`, `snapshot_stale`
+- `process_filter`, `state_filter`, `protocol_filter`, `total_matching`, `truncated`, `note`
+- `connections[]`: `{ protocol, state, local, remote, pid, start_time_ticks, process, attribution, attribution_reason, inode, owner_candidates?, owner_candidates_truncated? }` — no payload fields (`start_time_ticks` absent when unattributed/legacy). `owner_candidates[]` has at most 32 observed `{ pid, start_time_ticks?, process }` entries, sorted by PID and start time, and is present only for `ambiguous`. For `ambiguous`, `pid`, `process`, and `start_time_ticks` are absent/null, and the socket is excluded from per-process statistics (including activity scores). `owner_candidates_truncated: true` means more candidates existed than the cap.
+
+## `events --json` → `data`
+
+Filters: `--kind`, `--search`, `--min-severity info|notice|attention` (exact lowercase), `--limit`.
+
+- `window_s`, `derivation`: `stored_events` | `replayed_from_history`, `samples_considered`
+- `total_matching`, `truncated`, `events[]`: `{ ts_ms, ts, kind, severity, pid, start_time_ticks, process, title, explanation, evidence[{label,value}], confidence: "high"|"medium"|"low" }` (`start_time_ticks` omitted for system events and legacy records)
+
+Event kinds: `repeated_connection_failure`, `traffic_spike`,
+`process_started_network_activity`, `connection_behavior_change`. Every event
+includes the evidence entries (`label`, `value`) that produced it and a plain
+language explanation. Severity levels are `info`, `notice`, `attention`.
+
+## `diagnose --json` → `data`
+
+- `topic`: `connectivity` | `slow` | `bandwidth`
+- `subject`: `{ pid, start_time_ticks, name }` when `--process` resolves, else null; `start_time_ticks: 0` denotes untagged legacy evidence
+- `subject_identities[]`: on numeric-PID ambiguity after PID reuse, every recorded `{ pid, start_time_ticks, name }` (omitted otherwise)
+- `--process`: name, numeric PID, or exact identity `<pid>@<start_time_ticks>`; event evidence is matched by both PID and start time
+- `summary`
+- `observations[]`: facts computed from the samples/events in the window
+- `candidate_explanations[]`: `{ statement, confidence: high|medium|low, supporting_evidence[] }`
+  — phrased as possibilities, never a confirmed root cause
+- `limitations[]`: what NetLens cannot see (payloads, DNS, latency, remote side, per-process bytes)
+- `suggested_checks[]`: commands the operator can run
+
+## `export`
+
+Bounded bundle. Without `--redact`, `--yes` is required; otherwise exit `2`.
+With `--redact`, endpoints are mapped to `redacted:<class>` (private, loopback,
+link_local, unspecified, multicast, public, hostname_or_unknown). Redaction
+covers process endpoints and event titles, explanations, and evidence values.
+Endpoint-shaped tokens are redacted regardless of the evidence label, and URLs
+with an authority (including query strings, malformed ports, bracketed IPv6,
+and userinfo) are redacted as a whole. This is best-effort pattern matching, not
+a guarantee of destination anonymity.
+
+- `--format json` — one bundle object, `schema_version: "netlens.export.v1"`
+- `--format jsonl` — first line `{"record":"export_meta",...}` then one
+  `{"record":"frame",...}` or `{"record":"event",...}` per line
+- `--out PATH` writes the file instead of stdout; `--since` defaults to 15m;
+  at most 5000 frames and 2000 events.

@@ -1,0 +1,549 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NetLens query envelope (netlens.query.v1)",
+  "description": "Machine-readable envelope printed by read-only NetLens queries with --json.",
+  "oneOf": [
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "status" },
+            "data": { "$ref": "#/$defs/statusData" }
+          }
+        }
+      ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "processes" },
+            "data": { "$ref": "#/$defs/processesData" }
+          }
+        }
+      ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "connections" },
+            "data": { "$ref": "#/$defs/connectionsData" }
+          }
+        }
+      ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "events" },
+            "data": { "$ref": "#/$defs/eventsData" }
+          }
+        }
+      ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "diagnose" },
+            "data": { "$ref": "#/$defs/diagnoseData" }
+          }
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "nullableString": { "type": ["string", "null"] },
+    "nullableInteger": { "type": ["integer", "null"] },
+    "envelope": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "generated_at",
+        "command",
+        "query",
+        "data_source",
+        "units",
+        "attribution",
+        "data"
+      ],
+      "properties": {
+        "schema_version": { "const": "netlens.query.v1" },
+        "generated_at": { "type": "string" },
+        "command": { "type": "string" },
+        "query": { "type": "object" },
+        "data_source": { "$ref": "#/$defs/dataSource" },
+        "units": { "$ref": "#/$defs/units" },
+        "attribution": { "$ref": "#/$defs/attributionSummary" },
+        "data": { "type": "object" }
+      }
+    },
+    "dataSource": {
+      "type": "object",
+      "required": [
+        "kind",
+        "history_window_s",
+        "oldest_sample",
+        "newest_sample",
+        "monitor_running",
+        "caveats"
+      ],
+      "properties": {
+        "kind": { "type": "string" },
+        "history_window_s": { "type": "integer" },
+        "oldest_sample": { "$ref": "#/$defs/nullableString" },
+        "newest_sample": { "$ref": "#/$defs/nullableString" },
+        "monitor_running": { "type": "boolean" },
+        "caveats": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "units": {
+      "type": "object",
+      "required": ["rates", "durations", "timestamps", "activity"],
+      "properties": {
+        "rates": { "type": "string" },
+        "durations": { "type": "string" },
+        "timestamps": { "type": "string" },
+        "activity": { "type": "string" }
+      }
+    },
+    "attributionSummary": {
+      "type": "object",
+      "required": [
+        "level",
+        "sockets_attributed",
+        "sockets_unattributed",
+        "sockets_ambiguous",
+        "caveats"
+      ],
+      "properties": {
+        "level": { "enum": ["full", "partial", "none", "unknown"] },
+        "sockets_attributed": { "type": "integer" },
+        "sockets_unattributed": { "type": "integer" },
+        "sockets_ambiguous": { "type": "integer" },
+        "caveats": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "statusData": {
+      "type": "object",
+      "required": [
+        "monitoring_state",
+        "paused",
+        "monitor",
+        "rates",
+        "totals",
+        "coverage",
+        "limits",
+        "permissions",
+        "self_usage",
+        "privacy"
+      ],
+      "properties": {
+        "monitoring_state": {
+          "enum": ["not_running", "running", "paused", "limited"]
+        },
+        "paused": { "type": "boolean" },
+        "monitor": { "$ref": "#/$defs/monitorStatus" },
+        "rates": { "type": "array", "items": { "$ref": "#/$defs/ifaceRate" } },
+        "totals": {
+          "type": "object",
+          "required": [
+            "connections_total",
+            "established",
+            "listening",
+            "connecting",
+            "processes_with_sockets"
+          ],
+          "properties": {
+            "connections_total": { "type": "integer" },
+            "established": { "type": "integer" },
+            "listening": { "type": "integer" },
+            "connecting": { "type": "integer" },
+            "processes_with_sockets": { "type": "integer" }
+          }
+        },
+        "coverage": { "$ref": "#/$defs/coverage" },
+        "limits": {
+          "type": "object",
+          "required": [
+            "max_query_window_s",
+            "default_query_window_s",
+            "default_limit",
+            "max_limit",
+            "max_history_bytes",
+            "max_remotes_per_process",
+            "max_history_frames_read",
+            "packet_payloads_collected"
+          ],
+          "properties": {
+            "max_query_window_s": { "type": "integer" },
+            "default_query_window_s": { "type": "integer" },
+            "default_limit": { "type": "integer" },
+            "max_limit": { "type": "integer" },
+            "max_history_bytes": { "type": "integer" },
+            "max_remotes_per_process": { "type": "integer" },
+            "max_history_frames_read": { "type": "integer" },
+            "packet_payloads_collected": { "type": "boolean" }
+          }
+        },
+        "permissions": {
+          "type": "object",
+          "required": [
+            "effective_uid",
+            "can_read_own_proc",
+            "can_attribute_all_processes",
+            "privileges_required",
+            "explanation"
+          ],
+          "properties": {
+            "effective_uid": { "type": "integer" },
+            "can_read_own_proc": { "type": "boolean" },
+            "can_attribute_all_processes": { "type": "boolean" },
+            "privileges_required": { "type": "boolean" },
+            "explanation": { "type": "string" }
+          }
+        },
+        "self_usage": {
+          "type": "object",
+          "required": [
+            "rss_kib",
+            "cpu_ticks_user",
+            "cpu_ticks_system",
+            "note"
+          ],
+          "properties": {
+            "rss_kib": { "$ref": "#/$defs/nullableInteger" },
+            "cpu_ticks_user": { "$ref": "#/$defs/nullableInteger" },
+            "cpu_ticks_system": { "$ref": "#/$defs/nullableInteger" },
+            "note": { "type": "string" }
+          }
+        },
+        "privacy": {
+          "type": "object",
+          "required": [
+            "packet_payloads_collected",
+            "stores_destination_addresses",
+            "export_redaction_available",
+            "network_configuration_changes",
+            "note"
+          ],
+          "properties": {
+            "packet_payloads_collected": { "type": "boolean" },
+            "stores_destination_addresses": { "type": "boolean" },
+            "export_redaction_available": { "type": "boolean" },
+            "network_configuration_changes": { "type": "boolean" },
+            "note": { "type": "string" }
+          }
+        }
+      }
+    },
+    "monitorStatus": {
+      "type": "object",
+      "required": [
+        "running",
+        "pid",
+        "started_at",
+        "last_heartbeat",
+        "heartbeat_age_s",
+        "interval_ms",
+        "retention_s",
+        "history_samples",
+        "history_bytes",
+        "persistence_failures",
+        "last_persistence_error",
+        "last_persist_ok"
+      ],
+      "properties": {
+        "running": { "type": "boolean" },
+        "pid": { "$ref": "#/$defs/nullableInteger" },
+        "started_at": { "$ref": "#/$defs/nullableString" },
+        "last_heartbeat": { "$ref": "#/$defs/nullableString" },
+        "heartbeat_age_s": { "$ref": "#/$defs/nullableInteger" },
+        "interval_ms": { "type": "integer" },
+        "retention_s": { "type": "integer" },
+        "history_samples": { "type": "integer" },
+        "history_bytes": { "type": "integer" },
+        "persistence_failures": { "type": "integer" },
+        "last_persistence_error": { "$ref": "#/$defs/nullableString" },
+        "last_persist_ok": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "ifaceRate": {
+      "type": "object",
+      "required": ["name", "rx_bytes_per_s", "tx_bytes_per_s"],
+      "properties": {
+        "name": { "type": "string" },
+        "rx_bytes_per_s": { "type": "number" },
+        "tx_bytes_per_s": { "type": "number" }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "pids_scanned",
+        "pids_fd_visible",
+        "pids_permission_denied",
+        "sockets_total",
+        "sockets_attributed",
+        "sockets_unattributed",
+        "sockets_ambiguous",
+        "note"
+      ],
+      "properties": {
+        "pids_scanned": { "type": "integer" },
+        "pids_fd_visible": { "type": "integer" },
+        "pids_permission_denied": { "type": "integer" },
+        "sockets_total": { "type": "integer" },
+        "sockets_attributed": { "type": "integer" },
+        "sockets_unattributed": { "type": "integer" },
+        "sockets_ambiguous": { "type": "integer" },
+        "note": { "type": "string" }
+      }
+    },
+    "processesData": {
+      "type": "object",
+      "required": [
+        "window_s",
+        "samples_in_window",
+        "total_processes",
+        "sort_by",
+        "processes",
+        "truncated",
+        "activity_note"
+      ],
+      "properties": {
+        "window_s": { "type": "integer" },
+        "samples_in_window": { "type": "integer" },
+        "total_processes": { "type": "integer" },
+        "sort_by": { "enum": ["activity", "connections", "pid", "name"] },
+        "processes": { "type": "array", "items": { "$ref": "#/$defs/processRow" } },
+        "truncated": { "type": "boolean" },
+        "activity_note": { "type": "string" }
+      }
+    },
+    "processRow": {
+      "type": "object",
+      "required": [
+        "pid",
+        "start_time_ticks",
+        "name",
+        "latest_activity",
+        "peak_activity",
+        "latest_sockets",
+        "latest_established",
+        "latest_connecting",
+        "latest_listening",
+        "samples_present",
+        "samples_in_window",
+        "first_seen",
+        "last_seen",
+        "remote_endpoints",
+        "remote_endpoints_truncated",
+        "activity_unit"
+      ],
+      "properties": {
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "type": "integer" },
+        "name": { "type": "string" },
+        "latest_activity": { "type": "integer" },
+        "peak_activity": { "type": "integer" },
+        "latest_sockets": { "type": "integer" },
+        "latest_established": { "type": "integer" },
+        "latest_connecting": { "type": "integer" },
+        "latest_listening": { "type": "integer" },
+        "samples_present": { "type": "integer" },
+        "samples_in_window": { "type": "integer" },
+        "first_seen": { "type": "string" },
+        "last_seen": { "type": "string" },
+        "remote_endpoints": { "type": "array", "items": { "type": "string" } },
+        "remote_endpoints_truncated": { "type": "boolean" },
+        "activity_unit": { "type": "string" }
+      }
+    },
+    "connectionsData": {
+      "type": "object",
+      "required": [
+        "snapshot_at",
+        "snapshot_age_s",
+        "snapshot_stale",
+        "process_filter",
+        "state_filter",
+        "protocol_filter",
+        "connections",
+        "total_matching",
+        "truncated",
+        "note"
+      ],
+      "properties": {
+        "snapshot_at": { "type": "string" },
+        "snapshot_age_s": { "type": "integer" },
+        "snapshot_stale": { "type": "boolean" },
+        "process_filter": { "$ref": "#/$defs/nullableString" },
+        "state_filter": { "$ref": "#/$defs/nullableString" },
+        "protocol_filter": { "$ref": "#/$defs/nullableString" },
+        "connections": { "type": "array", "items": { "$ref": "#/$defs/connection" } },
+        "total_matching": { "type": "integer" },
+        "truncated": { "type": "boolean" },
+        "note": { "type": "string" }
+      }
+    },
+    "connection": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "local",
+        "remote",
+        "state",
+        "inode",
+        "pid",
+        "process",
+        "attribution",
+        "attribution_reason"
+      ],
+      "properties": {
+        "protocol": { "type": "string" },
+        "local": { "type": "string" },
+        "remote": { "$ref": "#/$defs/nullableString" },
+        "state": { "type": "string" },
+        "inode": { "type": "integer" },
+        "pid": { "$ref": "#/$defs/nullableInteger" },
+        "start_time_ticks": { "type": "integer" },
+        "process": { "$ref": "#/$defs/nullableString" },
+        "attribution": { "enum": ["attributed", "ambiguous", "unattributed"] },
+        "attribution_reason": { "$ref": "#/$defs/nullableString" },
+        "owner_candidates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ownerIdentity" }
+        },
+        "owner_candidates_truncated": { "type": "boolean" }
+      }
+    },
+    "ownerIdentity": {
+      "type": "object",
+      "required": ["pid", "process"],
+      "properties": {
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "type": "integer" },
+        "process": { "type": "string" }
+      }
+    },
+    "eventsData": {
+      "type": "object",
+      "required": [
+        "window_s",
+        "derivation",
+        "samples_considered",
+        "total_matching",
+        "events",
+        "truncated"
+      ],
+      "properties": {
+        "window_s": { "type": "integer" },
+        "derivation": {
+          "enum": ["stored_events", "replayed_from_history", "none"]
+        },
+        "samples_considered": { "type": "integer" },
+        "total_matching": { "type": "integer" },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/event" } },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": [
+        "ts_ms",
+        "ts",
+        "kind",
+        "severity",
+        "pid",
+        "process",
+        "title",
+        "explanation",
+        "evidence",
+        "confidence"
+      ],
+      "properties": {
+        "ts_ms": { "type": "integer" },
+        "ts": { "type": "string" },
+        "kind": { "type": "string" },
+        "severity": { "enum": ["info", "notice", "attention"] },
+        "pid": { "$ref": "#/$defs/nullableInteger" },
+        "start_time_ticks": { "type": "integer" },
+        "process": { "$ref": "#/$defs/nullableString" },
+        "title": { "type": "string" },
+        "explanation": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/evidenceItem" }
+        },
+        "confidence": { "enum": ["high", "medium", "low"] }
+      }
+    },
+    "evidenceItem": {
+      "type": "object",
+      "required": ["label", "value"],
+      "properties": {
+        "label": { "type": "string" },
+        "value": { "type": "string" }
+      }
+    },
+    "diagnoseData": {
+      "type": "object",
+      "required": [
+        "topic",
+        "subject",
+        "summary",
+        "observations",
+        "candidate_explanations",
+        "limitations",
+        "suggested_checks"
+      ],
+      "properties": {
+        "topic": { "enum": ["connectivity", "slow", "bandwidth"] },
+        "subject": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/subject" }
+          ]
+        },
+        "subject_identities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/subject" }
+        },
+        "summary": { "type": "string" },
+        "observations": { "type": "array", "items": { "type": "string" } },
+        "candidate_explanations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/candidate" }
+        },
+        "limitations": { "type": "array", "items": { "type": "string" } },
+        "suggested_checks": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "required": ["pid", "start_time_ticks", "name"],
+      "properties": {
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "type": "integer" },
+        "name": { "type": "string" }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "required": ["statement", "confidence", "supporting_evidence"],
+      "properties": {
+        "statement": { "type": "string" },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "supporting_evidence": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

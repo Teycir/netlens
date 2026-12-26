@@ -1,0 +1,102 @@
+# Architecture
+
+```
+src/
+  main.rs      clap CLI: status, processes, connections, events, export, diagnose, monitor, tui
+  lib.rs       module wiring
+  model.rs     shared types: Frame, Snapshot, Connection, IfaceSample, ProcSample, Event, Envelope,
+               timestamp/byte formatting, severity, sort modes
+  collect.rs   /proc collectors: interfaces, sockets+inodes, FD->PID attribution, live Snapshot
+  events.rs    streaming Detector: repeated failures, traffic spikes, new process activity,
+               behaviour changes; every event carries evidence
+  store.rs     JSONL store in the state dir: append, bounded reads, trimming, heartbeat, monitor info
+  monitor.rs   MonitorCore: one tick = collect -> detector -> append frame/events -> trim -> heartbeat
+  query.rs     read-only query layer: status/processes/connections/events data, redaction, export
+  diagnose.rs  evidence-based observations + candidate explanations + limitations per topic
+  tui.rs       ratatui 0.30 + crossterm 0.29 interface
+```
+
+## Data flow
+
+```
+/proc ──collect::snapshot──▶ Snapshot ──MonitorCore::tick──▶ Frame ──store.append──▶ history.jsonl
+                                              │
+                                              ├── Detector::observe(frame) ──▶ events.jsonl
+                                              └── latest.json + monitor.json heartbeat
+
+query layer ── store.read_frames(since) / read_events() ──▶ status/processes/connections/events/export/diagnose
+              (falls back to one live snapshot when no history exists; never writes)
+```
+
+The collector is the sole writer and holds an advisory `monitor.lock` so only
+one collector may run per state directory; Query commands read JSONL files and, when no
+stored frame falls in the requested window, use a single live `/proc` snapshot
+and say so in `data_source` (`live_snapshot`) with caveats. They never create
+the state directory.
+
+## Heuristics
+
+- **Repeated connection failures**: a process's `connecting` count stays >0 for
+  at least 3 samples (gap tolerance 15s); severity rises with streak.
+- **Traffic spike**: per-interface rate exceeds 3x a running EMA baseline
+  (at least 4 samples) and a 200 KiB/s floor, with a 30s cooldown. Loopback
+  (`lo`) is excluded from spike and diagnostics rate summaries to avoid
+  double-counting host-local copies.
+- **Process activity**: a process first appears with non-listening sockets
+  after a baseline frame exists.
+- **Behaviour change**: established-connection delta >= 3, or >= 3 new remote
+  endpoints in one sample.
+- Max 8 events per frame. Detection is heuristic and states it.
+
+## Attribution limits
+
+`/proc/<pid>/fd` is only readable for processes owned by the current user.
+When unprivileged, other-UID PIDs are skipped via `/proc/<pid>` UID metadata and
+counted with unreadable PIDs (`pids_permission_denied`); root attempts all. Duplicate FDs within one process do
+not create ambiguity. Sockets whose inode appears in multiple processes are
+`ambiguous` and carry `owner_candidates[]` with at most 32 observed owners
+(sorted by PID and start time). Ambiguous sockets have no exclusive `pid` or
+`process`, are excluded from per-process statistics and activity scores, and
+`owner_candidates_truncated` marks a longer list; unmatched sockets are
+`unattributed`. Process identity is
+`(pid, start_time_ticks)` from `/proc/<pid>/stat` field 22, so a recycled PID is
+not merged with its predecessor. Process-bearing events and attributed
+connections carry the same start time; `diagnose --process <pid>@<ticks>`
+selects one identity and values without a matching start time are not attributed.
+The collector reads a PID's start time before scanning its fds and verifies it
+afterwards; a PID reused during the scan contributes no owners. These counts and caveats accompany every result.
+
+`/proc/net/*` and `/proc/<pid>/fd` only cover the current network namespace.
+Container/veth traffic in other namespaces is not attributed and may appear
+unattributed or be absent.
+
+- **Network namespaces**: `/proc/net` and socket attribution are limited to the
+  namespace NetLens runs in; container/veth activity in other namespaces may be
+  absent or unattributed.
+
+## Bounds and safety
+
+- Query window capped at 24h; results limited (default 50, max 500; export
+  frames 5000, events 2000). History reads capped at 20 000 frames.
+- History and events bounded per file by byte cap and retention. Budgets are
+  enforced before each append (space is trimmed first for the serialized record),
+  so successful collector operations under the single-writer model do not
+  exceed the cap (assuming normal filesystem behavior and no external edits to
+  state files). Oversized records are skipped and `limited` is reported.
+  Metadata errors other than `NotFound` are recorded as persistence failures.
+  `last_persist_ok` advances only after the heartbeat write succeeds, and the
+  retention sweep timestamp advances only after both trims succeed.
+- Ambiguous owner candidates per socket: 32 (`owner_candidates_truncated`).
+- Collector persistence failures are counted and exposed in heartbeat/status;
+  `persisted_ticks` advances only after a successful history write.
+- Redaction is best-effort pattern matching, not a guarantee of anonymity.
+- No packet capture, no payload fields in any type (`has_payload: false`),
+  no writes outside the state dir, no network configuration or firewall calls.
+- TUI pause stops collection and freezes the view while the heartbeat stays fresh.
+- Crash recovery: a partial last JSONL line is skipped by readers, and the next
+  collector append terminates it with a newline first so new records stay
+  readable. State-file read errors are propagated: queries add a
+  `data_source` caveat, the collector records persistence errors, and the TUI
+  shows a message. Failed atomic writes remove their temp file on both write
+  and rename errors. Published JSON Schemas live in `docs/schema/` and tests
+  validate the export meta line and JSONL record discriminators.

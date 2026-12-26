@@ -1,0 +1,517 @@
+//! NetLens CLI. Read-only queries print a JSON envelope with `--json`; the
+//! collector commands (`monitor`, `tui`) are the only ones that persist data.
+
+use clap::{Parser, Subcommand};
+use netlens::diagnose::{Topic, diagnose};
+use netlens::model::*;
+use netlens::monitor::{MonitorConfig, MonitorCore};
+use netlens::query::{self, ConnectionFilter, EventFilter, SortBy};
+use netlens::store::{self, Store};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(
+    name = "netlens",
+    version,
+    about = "Office- and agent-friendly Linux network activity monitor (read-only queries)"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Monitoring state, interface rates, coverage, limits, permissions, privacy
+    Status {
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Processes ranked by connection activity, connections, or traffic (interface-level)
+    Processes {
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long, default_value = "activity")]
+        sort_by: String,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Current sockets, optionally filtered by process pid/name, state, protocol
+    Connections {
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long)]
+        protocol: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Notable events in the window
+    Events {
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long)]
+        min_severity: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export stored frames and events (requires --yes unless --redact)
+    Export {
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long, default_value = "json")]
+        format: String,
+        #[arg(long)]
+        redact: bool,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Evidence-oriented troubleshooting summary (never a definitive diagnosis)
+    /// --process accepts a name, numeric PID, or pid@start_time_ticks.
+    Diagnose {
+        #[arg(long)]
+        topic: String,
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the collector loop until terminated (writes bounded history/events)
+    Monitor {
+        #[arg(long, default_value_t = store::DEFAULT_INTERVAL_MS)]
+        interval_ms: u64,
+        #[arg(long, default_value_t = store::DEFAULT_RETENTION_S)]
+        retention_s: u64,
+        #[arg(long, default_value_t = store::DEFAULT_MAX_BYTES)]
+        max_bytes: u64,
+    },
+    /// Interactive terminal UI (collects locally while open)
+    Tui {
+        #[arg(long, default_value_t = store::DEFAULT_INTERVAL_MS)]
+        interval_ms: u64,
+        #[arg(long, default_value_t = store::DEFAULT_RETENTION_S)]
+        retention_s: u64,
+        #[arg(long, default_value_t = store::DEFAULT_MAX_BYTES)]
+        max_bytes: u64,
+    },
+}
+
+fn since_or_exit(s: &str) -> u64 {
+    match query::parse_since(s) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("netlens: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn print_json<T: serde::Serialize>(v: &T) {
+    match serde_json::to_string_pretty(v) {
+        Ok(s) => println!("{s}"),
+        Err(e) => {
+            eprintln!("netlens: failed to serialize output: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn human_status(d: &query::StatusData) {
+    println!(
+        "Monitoring : {} (pid {}, interval {} ms, history {} samples / {} bytes)",
+        d.monitoring_state,
+        d.monitor
+            .pid
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "-".into()),
+        d.monitor.interval_ms,
+        d.monitor.history_samples,
+        d.monitor.history_bytes
+    );
+    println!(
+        "Sockets    : {} total, {} established, {} connecting, {} listening/unconnected",
+        d.totals.connections_total, d.totals.established, d.totals.connecting, d.totals.listening
+    );
+    println!(
+        "Attribution: {} attributed, {} unattributed, {} ambiguous ({} denied pids)",
+        d.coverage.sockets_attributed,
+        d.coverage.sockets_unattributed,
+        d.coverage.sockets_ambiguous,
+        d.coverage.pids_permission_denied
+    );
+    for r in &d.rates {
+        println!(
+            "Rate {:<10}: rx {} tx {}",
+            r.name,
+            human_rate(r.rx_bytes_per_s),
+            human_rate(r.tx_bytes_per_s)
+        );
+    }
+    println!(
+        "Limits     : window {}s max, limit {}..{} max, history cap {} bytes",
+        d.limits.max_query_window_s,
+        d.limits.default_limit,
+        d.limits.max_limit,
+        d.limits.max_history_bytes
+    );
+    println!("Privacy    : {}", d.privacy.note);
+}
+
+fn human_processes(d: &query::ProcessesData) {
+    println!(
+        "Processes in window {}s ({} samples, sorted by {})",
+        d.window_s, d.samples_in_window, d.sort_by
+    );
+    println!("Ranking note: {}", d.activity_note);
+    for p in &d.processes {
+        println!(
+            "{:<8} {:<20} act {:>6}  socks {:>4} est {:>4} conn {:>4} listen {:>4}  {}",
+            p.pid,
+            p.name,
+            p.latest_activity,
+            p.latest_sockets,
+            p.latest_established,
+            p.latest_connecting,
+            p.latest_listening,
+            p.remote_endpoints
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if d.truncated {
+        println!(
+            "... truncated (showing {} of {})",
+            d.processes.len(),
+            d.total_processes
+        );
+    }
+}
+
+fn human_connections(d: &query::ConnectionsData) {
+    println!(
+        "Connections at {} (age {}s{}, {} matching)",
+        d.snapshot_at,
+        d.snapshot_age_s,
+        if d.snapshot_stale {
+            ", live fallback"
+        } else {
+            ""
+        },
+        d.total_matching
+    );
+    for c in &d.connections {
+        println!(
+            "{:<5} {:<12} {:<28} -> {:<28} pid={} {}",
+            c.protocol,
+            c.state,
+            c.local,
+            c.remote.clone().unwrap_or_else(|| "-".into()),
+            c.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
+            c.process.clone().unwrap_or_else(|| format!(
+                "[{}]",
+                c.attribution_reason
+                    .clone()
+                    .unwrap_or_else(|| "unattributed".into())
+            ))
+        );
+    }
+    if d.truncated {
+        println!(
+            "... truncated (showing {} of {})",
+            d.connections.len(),
+            d.total_matching
+        );
+    }
+}
+
+fn human_events(d: &query::EventsData) {
+    println!(
+        "Events in window {}s ({} matching, source: {})",
+        d.window_s, d.total_matching, d.derivation
+    );
+    for e in &d.events {
+        println!(
+            "{} [{:?}] {} — {} {}",
+            e.ts,
+            e.severity,
+            e.kind,
+            e.title,
+            e.process
+                .as_deref()
+                .map(|p| format!("({p})"))
+                .unwrap_or_default()
+        );
+    }
+    if d.truncated {
+        println!("... truncated");
+    }
+}
+
+fn human_diagnosis(d: &netlens::diagnose::Diagnosis) {
+    println!("Diagnosis [{}] — {}", d.topic, d.summary);
+    if let Some(s) = &d.subject {
+        if s.start_time_ticks == 0 {
+            println!("Subject: {} (pid {})", s.name, s.pid);
+        } else {
+            println!(
+                "Subject: {} (pid {}, start {})",
+                s.name, s.pid, s.start_time_ticks
+            );
+        }
+    }
+    if d.subject_identities.len() > 1 {
+        let ids = d
+            .subject_identities
+            .iter()
+            .map(|s| format!("{}@{} ({})", s.pid, s.start_time_ticks, s.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("Recorded identities: {ids}");
+    }
+    println!("\nObserved:");
+    for o in &d.observations {
+        println!("  - {o}");
+    }
+    println!("\nCandidate explanations (none is a confirmed cause):");
+    for c in &d.candidate_explanations {
+        println!("  - [{} confidence] {}", c.confidence, c.statement);
+        for e in &c.supporting_evidence {
+            println!("      evidence: {e}");
+        }
+    }
+    println!("\nLimitations:");
+    for l in &d.limitations {
+        println!("  - {l}");
+    }
+    println!("\nSuggested checks:");
+    for c in &d.suggested_checks {
+        println!("  - {c}");
+    }
+}
+
+fn run() -> Result<(), String> {
+    let cli = Cli::parse();
+    let state_dir_hint = format!("state dir: {}", Store::new().dir.display());
+
+    match cli.command {
+        Cmd::Status { since, json } => {
+            let store = Store::new();
+            let since_s = since_or_exit(&since);
+            let (loaded, data) = query::status(&store, since_s);
+            if json {
+                let q = serde_json::json!({"since_s": since_s});
+                print_json(&query::envelope("status", q, &loaded, &data));
+            } else {
+                human_status(&data);
+                eprintln!("({state_dir_hint})");
+            }
+        }
+        Cmd::Processes {
+            since,
+            sort_by,
+            limit,
+            json,
+        } => {
+            let store = Store::new();
+            let since_s = since_or_exit(&since);
+            let sort = SortBy::parse(&sort_by)?;
+            let limit = query::effective_limit(limit);
+            let now = now_ms();
+            let (loaded, data) = query::processes(&store, since_s, sort, limit, now);
+            if json {
+                let q = serde_json::json!({"since_s": since_s, "sort_by": sort.as_str(), "limit": limit});
+                print_json(&query::envelope("processes", q, &loaded, &data));
+            } else {
+                human_processes(&data);
+            }
+        }
+        Cmd::Connections {
+            process,
+            state,
+            protocol,
+            limit,
+            json,
+        } => {
+            let store = Store::new();
+            let limit = query::effective_limit(limit);
+            let now = now_ms();
+            let filter = ConnectionFilter {
+                process: process.clone(),
+                state: state.clone(),
+                protocol: protocol.clone(),
+            };
+            let (loaded, data) = query::connections(&store, filter, limit, now);
+            if json {
+                let q = serde_json::json!({"process": process, "state": state, "protocol": protocol, "limit": limit});
+                print_json(&query::envelope("connections", q, &loaded, &data));
+            } else {
+                human_connections(&data);
+            }
+        }
+        Cmd::Events {
+            since,
+            kind,
+            search,
+            min_severity,
+            limit,
+            json,
+        } => {
+            let store = Store::new();
+            let since_s = since_or_exit(&since);
+            let limit = query::effective_limit(limit);
+            let now = now_ms();
+            let sev = match &min_severity {
+                Some(s) => Some(Severity::parse(s).ok_or_else(|| {
+                    format!("invalid --min-severity '{s}': use info|notice|attention")
+                })?),
+                None => None,
+            };
+            let filter = EventFilter {
+                kind: kind.clone(),
+                search: search.clone(),
+                min_severity: sev,
+            };
+            let (loaded, data) = query::events_query(&store, since_s, filter, limit, now);
+            if json {
+                let q = serde_json::json!({"since_s": since_s, "kind": kind, "search": search, "min_severity": min_severity, "limit": limit});
+                print_json(&query::envelope("events", q, &loaded, &data));
+            } else {
+                human_events(&data);
+            }
+        }
+        Cmd::Export {
+            since,
+            format,
+            redact,
+            out,
+            yes,
+        } => {
+            if !redact && !yes {
+                return Err(
+                    "export writes destination addresses to the output; re-run with \
+                            --redact to redact endpoints, or with --yes to confirm an unredacted \
+                            export"
+                        .into(),
+                );
+            }
+            if format != "json" && format != "jsonl" {
+                return Err(format!("invalid --format '{format}': use json or jsonl"));
+            }
+            let store = Store::new();
+            let since_s = since_or_exit(&since);
+            let now = now_ms();
+            let (_, bundle) = query::build_export(&store, since_s, redact, now);
+            let body = if format == "jsonl" {
+                query::export_jsonl(&bundle)
+            } else {
+                serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())? + "\n"
+            };
+            match out {
+                Some(path) => {
+                    store::write_private_file(&path, body.as_bytes())
+                        .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+                    eprintln!(
+                        "wrote {} ({} frames, {} events, redacted={})",
+                        path.display(),
+                        bundle.frames.len(),
+                        bundle.events.len(),
+                        bundle.redact_destinations
+                    );
+                }
+                None => print!("{body}"),
+            }
+        }
+        Cmd::Diagnose {
+            topic,
+            process,
+            since,
+            json,
+        } => {
+            let store = Store::new();
+            let since_s = since_or_exit(&since);
+            let topic = Topic::parse(&topic)?;
+            let now = now_ms();
+            let (loaded, d) = diagnose(&store, topic, process.as_deref(), since_s, now);
+            if json {
+                let q = serde_json::json!({"since_s": since_s, "topic": topic.as_str(), "process": process});
+                print_json(&query::envelope("diagnose", q, &loaded, &d));
+            } else {
+                human_diagnosis(&d);
+            }
+        }
+        Cmd::Monitor {
+            interval_ms,
+            retention_s,
+            max_bytes,
+        } => {
+            let cfg = MonitorConfig {
+                interval_ms,
+                retention_s,
+                max_bytes,
+            };
+            cfg.validate()?;
+            let store = Store::new();
+            let _lock = store.lock_collector().map_err(|e| e.to_string())?;
+            eprintln!(
+                "netlens monitor started ({state_dir_hint}, interval {interval_ms} ms, retention {retention_s}s, cap {max_bytes} bytes)"
+            );
+            let mut core = MonitorCore::new(cfg, store);
+            loop {
+                let t = core.tick(true);
+                if t.shed {
+                    eprintln!("netlens: history budget exceeded; shedding frames (limited mode)");
+                }
+                if let Some(err) = t.persistence_errors.last() {
+                    eprintln!("netlens: persistence error: {err}");
+                }
+                std::thread::sleep(Duration::from_millis(core.cfg.interval_ms));
+            }
+        }
+        Cmd::Tui {
+            interval_ms,
+            retention_s,
+            max_bytes,
+        } => {
+            let cfg = MonitorConfig {
+                interval_ms,
+                retention_s,
+                max_bytes,
+            };
+            cfg.validate()?;
+            netlens::tui::run(cfg, Store::new()).map_err(|e| format!("tui error: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("netlens: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
