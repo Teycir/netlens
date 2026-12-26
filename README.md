@@ -331,15 +331,15 @@ NetLens is intentionally small in what it reads and stores:
 - **Never collected:** packet payloads, packet captures, DNS queries, TLS/application data.
 - **Never changed:** firewall, routing, interface, or network configuration.
 - **Stored only by `monitor` / `tui`:** compact history frames, derived events, latest snapshot, heartbeat, and redacted exports.
-- **Local protection:** state directory is mode `0700`; state and export files are mode `0600`.
+- **Local protection:** the state directory is created with mode `0700`; state and export files are mode `0600`. The collector never follows symlinks or hard links inside it, and refuses to write to a directory owned by another user (so a root collector cannot write into your own state directory; give it a separate `NETLENS_STATE_DIR`).
 - **Redaction:** `export --redact` maps endpoints and URLs to `redacted:<class>` (`loopback`, `unspecified`, `private`, `link_local`, `multicast`, `public`, `hostname_or_unknown`). This is best-effort pattern matching, not a guarantee of anonymity. Review exports before sharing them.
 - **Unredacted export:** requires `--yes` because it contains remote addresses, ports, PIDs, and process names.
 
 Attribution limits are reported, not hidden:
 
 - Unprivileged users cannot inspect file descriptors of other users' processes. Those sockets appear unattributed.
+- Socket tables are read per network namespace through an inspectable process. A namespace holding only other users' processes (some containers) is not listed at all.
 - Shared sockets are `ambiguous` and list bounded candidates instead of assigning one owner.
-- Scope is the current Linux network namespace; container or veth traffic elsewhere may be absent or unattributed.
 - Remote-side conditions such as server health, ISP state, and latency are not observable.
 
 Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.

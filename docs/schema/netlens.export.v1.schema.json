@@ -100,6 +100,7 @@
         "sockets_total": { "type": "integer" },
         "sockets_unattributed": { "type": "integer" },
         "sockets_ambiguous": { "type": "integer" },
+        "pids_truncated": { "type": "boolean" },
         "pids_permission_denied": { "type": "integer" }
       }
     },

@@ -399,6 +399,7 @@
       "properties": {
         "pids_scanned": { "type": "integer" },
         "pids_fd_visible": { "type": "integer" },
+        "pids_truncated": { "type": "boolean" },
         "pids_permission_denied": { "type": "integer" },
         "netns_scanned": { "type": "integer" },
         "sockets_total": { "type": "integer" },
@@ -913,6 +914,7 @@
           "type": "array",
           "items": { "$ref": "#/$defs/compareChange" }
         },
+        "warning": { "type": "string" },
         "truncated": { "type": "boolean" },
         "note": { "type": "string" }
       }

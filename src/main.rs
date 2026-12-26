@@ -581,6 +581,9 @@ fn human_compare(d: &intel::CompareData) {
         d.samples_b,
         d.processes_b
     );
+    if let Some(warning) = &d.warning {
+        println!("Warning: {warning}");
+    }
     for c in &d.changes {
         println!(
             "[{}] {} pid={} start={} new_dest={} new_ports={} socks {}->{} activity {}->{} listening {}->{}",
@@ -1385,6 +1388,10 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // Rust ignores SIGPIPE, which turns `netlens ... | head` into a panic.
+    // Restore the usual Unix behaviour and exit quietly.
+    // SAFETY: called before any thread starts; SIG_DFL installs no handler.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

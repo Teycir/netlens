@@ -112,6 +112,7 @@ Event kinds: `repeated_connection_failure`, `traffic_spike`,
 `process_started_network_activity`, `connection_behavior_change`. Every event
 includes the evidence entries (`label`, `value`) that produced it and a plain
 language explanation. Severity levels are `info`, `notice`, `attention`.
+`events_suppressed` counts events beyond the 256-per-sample safety bound.
 
 ## `baselines --json` → `data`
 
@@ -210,6 +211,9 @@ B is `[since_b ago, now]`. `--since-a` must be greater than `--since-b`.
   when either window had truncated endpoint observations for that identity, so
   destination diffs may be unreliable. Differences are local observations,
   not proof of a cause or malicious activity.
+
+When either window holds no stored samples, `changes` is empty and `warning`
+explains why (`samples_a` / `samples_b` show which side).
 
 ## `timeline --since <window> [--process <id>] --json` → `data`
 

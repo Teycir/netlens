@@ -49,6 +49,9 @@ pub struct CompareData {
     pub total_changes: usize,
     pub changes: Vec<ProcessChange>,
     pub truncated: bool,
+    /// Set when a window holds no samples, so no changes can be computed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub note: String,
 }
 
@@ -241,6 +244,20 @@ pub fn compare(
             .then(x.start_time_ticks.cmp(&y.start_time_ticks))
             .then(x.name.cmp(&y.name))
     });
+    // Without samples on both sides every process would look new or gone.
+    let empty = match (samples_a, samples_b) {
+        (0, 0) => Some("Neither window"),
+        (0, _) => Some("Window A (older)"),
+        (_, 0) => Some("Window B (recent)"),
+        _ => None,
+    };
+    let warning = empty.map(|which| {
+        changes.clear();
+        format!(
+            "{which} has no stored samples, so the windows cannot be compared. Keep \
+             `netlens monitor` running for the whole span or choose windows that it covered."
+        )
+    });
     let total_changes = changes.len();
     let truncated = total_changes > limit as usize;
     changes.truncate(limit as usize);
@@ -259,6 +276,7 @@ pub fn compare(
         total_changes,
         changes,
         truncated,
+        warning,
         note: "Window A is the older period from since_a ago to since_b ago. Window B is \
                the recent period from since_b ago to now. Changes compare per-process \
                destinations, ports, and peak counts across stored frames. They are \

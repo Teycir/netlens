@@ -237,6 +237,19 @@ pub fn data_source(loaded: &Loaded, history_requested_s: u64) -> DataSource {
             "State files could not be read ({err}); results may be incomplete."
         ));
     }
+    if loaded.frames.len() >= MAX_HISTORY_FRAMES_READ {
+        caveats.push(format!(
+            "The history read limit was reached: only the newest {MAX_HISTORY_FRAMES_READ} \
+             samples are used, so the start of the window may be missing."
+        ));
+    }
+    if loaded.frames.iter().any(|f| f.pids_truncated) {
+        caveats.push(format!(
+            "At least one sample reached the limit of {} inspected processes; some processes \
+             are missing from it.",
+            crate::collect::MAX_PIDS_PER_SAMPLE
+        ));
+    }
     let oldest = loaded.frames.first().map(|f| iso_utc_from_ms(f.ts_ms));
     let newest = loaded.frames.last().map(|f| iso_utc_from_ms(f.ts_ms));
     DataSource {
@@ -270,6 +283,7 @@ pub fn attribution_summary(loaded: &Loaded) -> AttributionSummary {
                     .saturating_sub(f.sockets_unattributed + f.sockets_ambiguous),
                 sockets_unattributed: f.sockets_unattributed,
                 sockets_ambiguous: f.sockets_ambiguous,
+                pids_truncated: f.pids_truncated,
                 note: String::new(),
             })
         })
@@ -288,7 +302,8 @@ pub fn attribution_summary(loaded: &Loaded) -> AttributionSummary {
     if cov.pids_permission_denied > 0 {
         caveats.push(format!(
             "{} process(es) could not be inspected for file descriptors; sockets owned by them \
-             appear as unattributed.",
+             appear as unattributed, and sockets in a network namespace with no inspectable \
+             process (some containers) are not listed at all.",
             cov.pids_permission_denied
         ));
     }
@@ -541,7 +556,8 @@ pub fn status(store: &Store, since_s: u64) -> (Loaded, StatusData) {
             explanation:
                 "NetLens reads /proc and /proc/net as the current user. It never requests \
                           elevation. Without root, sockets owned by other users (or the kernel) \
-                          are reported as unattributed rather than guessed."
+                          are reported as unattributed rather than guessed, and network \
+                          namespaces holding only other users' processes are not read."
                     .into(),
         },
         self_usage: crate::collect::self_usage(),
@@ -643,6 +659,7 @@ pub fn processes(
         first: i64,
         last: i64,
         remotes: BTreeSet<String>,
+        incomplete: bool,
     }
     let mut map: BTreeMap<ProcKey, Acc> = BTreeMap::new();
     let samples = loaded.frames.len() as u32;
@@ -658,7 +675,9 @@ pub fn processes(
                 first: f.ts_ms,
                 last: f.ts_ms,
                 remotes: BTreeSet::new(),
+                incomplete: false,
             });
+            a.incomplete |= p.destinations_incomplete();
             a.latest = p.clone();
             a.name = p.name.clone();
             a.peak = a.peak.max(p.activity);
@@ -689,7 +708,7 @@ pub fn processes(
                 first_seen: iso_utc_from_ms(a.first),
                 last_seen: iso_utc_from_ms(a.last),
                 remote_endpoints: remotes,
-                remote_endpoints_truncated: trunc || a.latest.destinations_incomplete(),
+                remote_endpoints_truncated: trunc || a.incomplete,
                 activity_unit: "connection_activity_score_not_bytes",
             }
         })
@@ -1111,6 +1130,7 @@ mod tests {
             sockets_unattributed: 0,
             sockets_ambiguous: 0,
             pids_permission_denied: 0,
+            pids_truncated: false,
         };
         let r = redact_frame(&f);
         let json = serde_json::to_string(&r).unwrap();
@@ -1261,6 +1281,7 @@ mod tests {
                     sockets_unattributed: 0,
                     sockets_ambiguous: 0,
                     pids_permission_denied: 0,
+                    pids_truncated: false,
                 })
                 .unwrap();
         }
@@ -1330,6 +1351,7 @@ mod tests {
             sockets_unattributed: 0,
             sockets_ambiguous: 0,
             pids_permission_denied: 0,
+            pids_truncated: false,
         };
         let frame_line = serde_json::to_string(&frame).unwrap();
         let mut hist = String::new();
@@ -1402,6 +1424,7 @@ mod tests {
                     sockets_unattributed: 0,
                     sockets_ambiguous: 0,
                     pids_permission_denied: 0,
+                    pids_truncated: false,
                 })
                 .unwrap();
         }
@@ -1450,5 +1473,90 @@ mod tests {
         let (exp_loaded, _) = build_export(&store, 60, true, now);
         assert!(exp_loaded.read_error.is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipv4_mapped_addresses_use_their_ipv4_class() {
+        assert_eq!(endpoint_class("[::ffff:127.0.0.1]:80"), "loopback");
+        assert_eq!(endpoint_class("[::ffff:10.1.2.3]:443"), "private");
+        assert_eq!(endpoint_class("[::ffff:8.8.8.8]:53"), "public");
+    }
+
+    fn stored(tag: &str, frames: &[Frame]) -> Store {
+        let dir = std::env::temp_dir().join(format!(
+            "netlens-query-{tag}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::at(&dir);
+        for f in frames {
+            store.append_frame(f).unwrap();
+        }
+        store
+    }
+
+    fn one(ts_ms: i64, p: ProcFrame) -> Frame {
+        Frame {
+            ts_ms,
+            ifaces: vec![],
+            procs: vec![p],
+            sockets_total: 1,
+            sockets_unattributed: 0,
+            sockets_ambiguous: 0,
+            pids_permission_denied: 2,
+            pids_truncated: true,
+        }
+    }
+
+    #[test]
+    fn earlier_truncation_and_coverage_gaps_are_reported() {
+        let now = 10_000_000i64;
+        let capped = ProcFrame {
+            pid: 5,
+            name: "app".into(),
+            remotes_truncated: 1,
+            ..Default::default()
+        };
+        let calm = ProcFrame {
+            remotes_truncated: 0,
+            ..capped.clone()
+        };
+        let store = stored("trunc", &[one(now - 2000, capped), one(now - 1000, calm)]);
+        let (loaded, data) = processes(&store, 60, SortBy::Pid, 10, now);
+        assert!(data.processes[0].remote_endpoints_truncated);
+        let source = data_source(&loaded, 60);
+        assert!(
+            source
+                .caveats
+                .iter()
+                .any(|c| c.contains("inspected processes"))
+        );
+        let attribution = attribution_summary(&loaded);
+        assert!(
+            attribution
+                .caveats
+                .iter()
+                .any(|c| c.contains("not listed at all"))
+        );
+        let _ = std::fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn names_from_stored_history_are_sanitized() {
+        let now = 10_000_000i64;
+        let hostile = ProcFrame {
+            pid: 5,
+            name: "a\x1b[2J\nb\u{202e}".into(),
+            exe: Some("/tmp/x\ny".into()),
+            remotes: vec!["1.2.3.4:5\r".into()],
+            ..Default::default()
+        };
+        let store = stored("clean", &[one(now - 1000, hostile)]);
+        let frame = store.read_frames(0).remove(0);
+        assert_eq!(frame.procs[0].name, "a?[2J?b?");
+        assert_eq!(frame.procs[0].exe.as_deref(), Some("/tmp/x?y"));
+        assert_eq!(frame.procs[0].remotes, ["1.2.3.4:5?"]);
+        let _ = std::fs::remove_dir_all(&store.dir);
     }
 }

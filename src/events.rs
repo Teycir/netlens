@@ -6,9 +6,10 @@
 use crate::model::*;
 use std::collections::HashMap;
 
-/// Maximum events emitted from one frame.
-pub const MAX_EVENTS_PER_FRAME: usize = 8;
-/// A connecting streak survives a gap of at most this long.
+/// Safety bound on events emitted from one frame. Anything beyond it is counted
+/// in an `events_suppressed` event.
+pub const MAX_EVENTS_PER_FRAME: usize = 256;
+/// Shortest gap a connecting streak survives; slower sampling widens it.
 const FAILURE_GAP_MS: i64 = 15_000;
 /// Consecutive samples with unanswered SYNs required to flag.
 const FAILURE_SAMPLES: u32 = 3;
@@ -49,11 +50,29 @@ pub struct Detector {
     prev: Option<Frame>,
     streaks: HashMap<(Option<u32>, u64, String), FailStreak>,
     ifaces: HashMap<String, IfaceBaseline>,
+    interval_ms: u64,
 }
 
 impl Detector {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Detector for samples taken every `interval_ms`.
+    pub fn with_interval_ms(interval_ms: u64) -> Self {
+        Self {
+            interval_ms,
+            ..Self::default()
+        }
+    }
+
+    /// Two and a half intervals tolerates collection time and one late tick.
+    fn failure_gap_ms(&self) -> i64 {
+        i64::try_from(self.interval_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(5)
+            .saturating_div(2)
+            .max(FAILURE_GAP_MS)
     }
 
     /// Observe one frame and return any notable events for it.
@@ -67,15 +86,22 @@ impl Detector {
             self.detect_behavior_change(&prev, frame, &mut out);
         }
         self.prev = Some(frame.clone());
-        out.sort_by_key(|e| e.ts_ms);
+        // Most severe first (stable), so a bound never hides the important ones.
+        out.sort_by_key(|e| match e.severity {
+            Severity::Attention => 0,
+            Severity::Notice => 1,
+            Severity::Info => 2,
+        });
         if out.len() > MAX_EVENTS_PER_FRAME {
-            out.truncate(MAX_EVENTS_PER_FRAME);
+            let dropped = out.split_off(MAX_EVENTS_PER_FRAME - 1);
+            out.push(suppressed_event(frame.ts_ms, &dropped));
         }
         out
     }
 
     fn detect_failures(&mut self, frame: &Frame, out: &mut Vec<Event>) {
         let ts = frame.ts_ms;
+        let gap = self.failure_gap_ms();
         let mut seen: Vec<(Option<u32>, u64, String, String)> = Vec::new();
         for p in &frame.procs {
             if p.connecting == 0 {
@@ -93,7 +119,7 @@ impl Detector {
         for (pid, start, remote, name) in &seen {
             let k = (*pid, *start, remote.clone());
             let st = self.streaks.entry(k.clone()).or_default();
-            if st.last_ts != 0 && ts - st.last_ts <= FAILURE_GAP_MS {
+            if st.last_ts != 0 && ts - st.last_ts <= gap {
                 st.samples = st.samples.saturating_add(1);
             } else {
                 st.samples = 1;
@@ -146,7 +172,7 @@ impl Detector {
         }
         // Expire streaks that disappeared from view (allows a fresh streak later).
         self.streaks.retain(|k, st| {
-            ts - st.last_ts <= FAILURE_GAP_MS
+            ts - st.last_ts <= gap
                 && seen
                     .iter()
                     .any(|(p, s, r, _)| (p, s, r) == (&k.0, &k.1, &k.2))
@@ -306,8 +332,9 @@ impl Detector {
             if !significant_delta && !many_new {
                 continue;
             }
-            let mut ev = p.remotes.iter().take(3).cloned().collect::<Vec<_>>();
-            ev.sort();
+            let mut sample: Vec<&str> = new_remotes.iter().map(|r| r.as_str()).collect();
+            sample.sort_unstable();
+            sample.truncate(3);
             out.push(Event {
                 ts_ms: cur.ts_ms,
                 ts: iso_utc_from_ms(cur.ts_ms),
@@ -343,10 +370,10 @@ impl Detector {
                     },
                     EvidenceItem {
                         label: "new_remote_endpoints_sample".into(),
-                        value: if ev.is_empty() {
+                        value: if sample.is_empty() {
                             "none".into()
                         } else {
-                            ev.join(", ")
+                            sample.join(", ")
                         },
                     },
                 ],
@@ -363,12 +390,49 @@ impl Detector {
 /// Replay frames through a fresh detector; used for read-only `events` queries
 /// when persisted events are unavailable.
 pub fn replay(frames: &[Frame]) -> Vec<Event> {
-    let mut det = Detector::new();
+    // History does not record the interval, so use the median spacing.
+    let mut spacing: Vec<i64> = frames
+        .windows(2)
+        .map(|w| w[1].ts_ms.saturating_sub(w[0].ts_ms))
+        .filter(|d| *d > 0)
+        .collect();
+    spacing.sort_unstable();
+    let typical = spacing.get(spacing.len() / 2).copied().unwrap_or(0);
+    let mut det = Detector::with_interval_ms(typical.unsigned_abs());
     let mut out = Vec::new();
     for f in frames {
         out.extend(det.observe(f));
     }
     out
+}
+
+fn suppressed_event(ts: i64, dropped: &[Event]) -> Event {
+    let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
+    for e in dropped {
+        *kinds.entry(e.kind.as_str()).or_default() += 1;
+    }
+    Event {
+        ts_ms: ts,
+        ts: iso_utc_from_ms(ts),
+        kind: "events_suppressed".into(),
+        severity: Severity::Notice,
+        pid: None,
+        start_time_ticks: None,
+        process: None,
+        title: format!("{} events were not recorded individually", dropped.len()),
+        explanation: format!(
+            "One sample produced more than {MAX_EVENTS_PER_FRAME} events. The least severe \
+             ones were left out; the counts by kind are listed as evidence."
+        ),
+        evidence: kinds
+            .into_iter()
+            .map(|(kind, n)| EvidenceItem {
+                label: kind.to_string(),
+                value: n.to_string(),
+            })
+            .collect(),
+        confidence: "high".into(),
+    }
 }
 
 /// Deterministic sort key for event listings (newest first).
@@ -377,7 +441,8 @@ pub fn sort_newest_first(events: &mut [Event]) {
 }
 
 /// Deduplicate events that replay/re-read produced twice (same timestamp,
-/// kind, PID, start time and title). Start time keeps recycled PIDs distinct.
+/// kind, PID, start time, title and evidence). Start time keeps recycled PIDs
+/// distinct; evidence keeps different endpoints of one process distinct.
 pub fn dedupe(events: &mut Vec<Event>) {
     let mut seen = std::collections::HashSet::new();
     events.retain(|e| {
@@ -387,6 +452,10 @@ pub fn dedupe(events: &mut Vec<Event>) {
             e.pid,
             e.start_time_ticks,
             e.title.clone(),
+            e.evidence
+                .iter()
+                .map(|i| (i.label.clone(), i.value.clone()))
+                .collect::<Vec<_>>(),
         ))
     });
 }
@@ -428,6 +497,7 @@ mod tests {
             sockets_unattributed: 0,
             sockets_ambiguous: 0,
             pids_permission_denied: 0,
+            pids_truncated: false,
         }
     }
 
@@ -487,6 +557,7 @@ mod tests {
             sockets_unattributed: 0,
             sockets_ambiguous: 0,
             pids_permission_denied: 0,
+            pids_truncated: false,
         };
         // 4 calm samples at 10 KiB/s each.
         for i in 0..5i64 {
@@ -533,6 +604,7 @@ mod tests {
             sockets_unattributed: 0,
             sockets_ambiguous: 0,
             pids_permission_denied: 0,
+            pids_truncated: false,
         };
         let step = 1024 * 10;
         for i in 0..5i64 {
@@ -641,5 +713,70 @@ mod tests {
                 "loopback produced a spike"
             );
         }
+    }
+
+    fn failing(targets: usize) -> ProcFrame {
+        let mut p = proc(7, "curl", 0, targets as u32);
+        p.connecting_remotes = (0..targets).map(|i| format!("10.0.0.{i}:443")).collect();
+        p
+    }
+
+    #[test]
+    fn every_failing_endpoint_survives_detection_and_dedupe() {
+        let frames: Vec<Frame> = (1..=3)
+            .map(|i| frame(i * 1000, vec![failing(20)]))
+            .collect();
+        let mut evs = replay(&frames);
+        dedupe(&mut evs);
+        assert_eq!(evs.len(), 20);
+    }
+
+    #[test]
+    fn overflow_is_counted_not_silently_dropped() {
+        let targets = MAX_EVENTS_PER_FRAME + 10;
+        let mut d = Detector::new();
+        d.observe(&frame(1000, vec![failing(targets)]));
+        d.observe(&frame(2000, vec![failing(targets)]));
+        let evs = d.observe(&frame(3000, vec![failing(targets)]));
+        assert_eq!(evs.len(), MAX_EVENTS_PER_FRAME);
+        let last = evs.last().unwrap();
+        assert_eq!(last.kind, "events_suppressed");
+        assert_eq!(last.evidence[0].value, "11");
+    }
+
+    #[test]
+    fn slow_sampling_still_detects_repeated_failures() {
+        let frames: Vec<Frame> = (1..=3)
+            .map(|i| frame(i * 60_000, vec![proc(7, "curl", 0, 1)]))
+            .collect();
+        assert_eq!(replay(&frames).len(), 1);
+        let mut live = Detector::with_interval_ms(60_000);
+        let evs: Vec<Event> = frames.iter().flat_map(|f| live.observe(f)).collect();
+        assert_eq!(evs.len(), 1);
+    }
+
+    #[test]
+    fn new_remote_sample_lists_only_new_endpoints() {
+        let mut before = proc(9, "sync", 3, 0);
+        before.remotes = vec![
+            "10.0.0.1:1".into(),
+            "10.0.0.2:1".into(),
+            "10.0.0.3:1".into(),
+        ];
+        let mut after = before.clone();
+        after.remotes.extend([
+            "10.9.0.3:1".into(),
+            "10.9.0.1:1".into(),
+            "10.9.0.2:1".into(),
+        ]);
+        let mut d = Detector::new();
+        d.observe(&frame(1000, vec![before]));
+        let evs = d.observe(&frame(2000, vec![after]));
+        let sample = evs[0]
+            .evidence
+            .iter()
+            .find(|e| e.label == "new_remote_endpoints_sample")
+            .unwrap();
+        assert_eq!(sample.value, "10.9.0.1:1, 10.9.0.2:1, 10.9.0.3:1");
     }
 }

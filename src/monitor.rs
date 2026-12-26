@@ -98,10 +98,11 @@ impl MonitorCore {
             "max_bytes" => cfg.max_bytes,
             "pid" => std::process::id(),
         );
+        let detector = Detector::with_interval_ms(cfg.interval_ms);
         Self {
             cfg,
             store,
-            detector: Detector::new(),
+            detector,
             started_at_ms: now_ms(),
             start_time_ticks: crate::collect::process_start_time(std::process::id()),
             paused: false,
@@ -599,6 +600,7 @@ mod tests {
                 sockets_unattributed: 0,
                 sockets_ambiguous: 0,
                 pids_permission_denied: 0,
+                pids_truncated: false,
             })
             .unwrap();
         m.tick(true);

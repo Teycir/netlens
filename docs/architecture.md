@@ -72,7 +72,9 @@ the state directory.
   after a baseline frame exists.
 - **Behaviour change**: established-connection delta >= 3, or >= 3 new remote
   endpoints in one sample.
-- Max 8 events per frame. Detection is heuristic and states it.
+- A connecting streak tolerates a gap of 2.5 sample intervals (at least 15s).
+- Max 256 events per frame, most severe first; any overflow is counted in an
+  `events_suppressed` event. Detection is heuristic and states it.
 
 ## Intelligence layer
 
@@ -172,7 +174,7 @@ selectors and paths. See `docs/logging.md`.
 - History and events bounded per file by byte cap and retention. Budgets are
   enforced before each append (space is trimmed first for the serialized record),
   so successful collector operations under the single-writer model do not
-  exceed the cap (assuming normal filesystem behavior and no external edits to
+  exceed the cap. An over-budget trim keeps about three quarters of it (assuming normal filesystem behavior and no external edits to
   state files). Oversized records are skipped and `limited` is reported.
   Metadata errors other than `NotFound` are recorded as persistence failures.
   `last_persist_ok` advances only after the heartbeat write succeeds, and the

@@ -89,6 +89,7 @@ fn empty_frame(ts_ms: i64) -> Frame {
         sockets_unattributed: 0,
         sockets_ambiguous: 0,
         pids_permission_denied: 0,
+        pids_truncated: false,
     }
 }
 
@@ -1587,4 +1588,22 @@ fn mcp_stdio_server_exposes_tools_and_returns_json() {
     drop(stdin);
     let status = child.wait().unwrap();
     assert!(status.success(), "mcp server exit status: {status}");
+}
+
+#[test]
+fn closed_stdout_ends_quietly_instead_of_panicking() {
+    let tmp = TempDir::new("sigpipe");
+    let mut child = Command::new(bin())
+        .args(["status", "--json"])
+        .env("NETLENS_STATE_DIR", tmp.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn netlens");
+    // Close the read end before anything is written, like `| head -0`.
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_ne!(out.status.code(), Some(101));
 }

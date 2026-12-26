@@ -378,6 +378,7 @@ mod tests {
             sockets_unattributed: 0,
             sockets_ambiguous: 0,
             pids_permission_denied: 0,
+            pids_truncated: false,
         }
     }
 

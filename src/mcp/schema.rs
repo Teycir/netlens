@@ -103,7 +103,7 @@ pub fn tools() -> Vec<Value> {
                 "since": since_property(),
                 "kind": {
                     "type": "string",
-                    "description": "Event kind, for example repeated_connection_failure, traffic_spike, process_started_network_activity, or connection_behavior_change."
+                    "description": "Event kind, for example repeated_connection_failure, traffic_spike, process_started_network_activity, connection_behavior_change, or events_suppressed."
                 },
                 "search": {
                     "type": "string",

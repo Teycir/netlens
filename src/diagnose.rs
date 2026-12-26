@@ -99,107 +99,141 @@ fn event_ident(e: &Event) -> Option<Subject> {
 struct Lookup {
     subject: Option<Subject>,
     proc: Option<ProcFrame>,
+    /// Timestamp of the sample `proc` came from.
+    seen_ts: i64,
     identities: Vec<Subject>,
+    /// One line per identity when a name matched several processes.
+    name_matches: Option<String>,
 }
 
-fn add_identity(ids: &mut Vec<Subject>, found: &Subject) {
-    if !ids
-        .iter()
-        .any(|s| s.pid == found.pid && s.start_time_ticks == found.start_time_ticks)
-    {
-        ids.push(found.clone());
-    }
+struct Found {
+    subject: Subject,
+    proc: Option<(i64, ProcFrame)>,
+    last_ts: i64,
+    failures: usize,
 }
 
 /// Resolve a process selector across stored frames and event-only history.
-/// Numeric PIDs may have multiple recorded start times after PID reuse.
+/// A numeric PID picks the newest incarnation. A name picks, in order: a
+/// process with failure evidence or pending connections, one present in the
+/// latest sample, then the most recently seen.
 fn resolve_subject(loaded: &Loaded, events: &[Event], filter: Option<&str>) -> Lookup {
     let Some(filter) = filter else {
         return Lookup::default();
     };
-    let mut r = Lookup::default();
-    match selector(filter) {
-        Selector::Name(name) => {
-            for frame in loaded.frames.iter().rev() {
-                if let Some(p) = frame
-                    .procs
-                    .iter()
-                    .find(|p| p.name.eq_ignore_ascii_case(name))
-                {
-                    let s = ident(p.pid, p.start_time_ticks, &p.name);
-                    r.identities.push(s.clone());
-                    r.subject = Some(s);
-                    r.proc = Some(p.clone());
-                    return r;
-                }
-            }
-            if let Some(s) = events.iter().find_map(|e| {
-                let name_ok = e
-                    .process
-                    .as_deref()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(name));
-                (name_ok && e.pid.is_some()).then(|| event_ident(e).unwrap())
-            }) {
-                r.identities.push(s.clone());
-                r.subject = Some(s);
-            }
-        }
-        Selector::Pid(pid) => {
-            for frame in loaded.frames.iter().rev() {
-                if let Some(p) = frame.procs.iter().find(|p| p.pid == pid) {
-                    let s = ident(p.pid, p.start_time_ticks, &p.name);
-                    add_identity(&mut r.identities, &s);
-                    if r.proc.is_none() {
-                        r.subject = Some(s);
-                        r.proc = Some(p.clone());
-                    }
-                }
-            }
-            for e in events.iter() {
-                if e.pid == Some(pid)
-                    && let Some(s) = event_ident(e)
-                {
-                    add_identity(&mut r.identities, &s);
-                    if r.subject.is_none() {
-                        r.subject = Some(s);
-                    }
-                }
-            }
-        }
-        Selector::PidStart(pid, start) => {
-            for frame in loaded.frames.iter().rev() {
-                if let Some(p) = frame
-                    .procs
-                    .iter()
-                    .find(|p| p.pid == pid && p.start_time_ticks == start)
-                {
-                    let s = ident(p.pid, p.start_time_ticks, &p.name);
-                    r.identities.push(s.clone());
-                    r.subject = Some(s);
-                    r.proc = Some(p.clone());
-                    return r;
-                }
-            }
-            if let Some(s) = events.iter().find_map(|e| {
-                (e.pid == Some(pid) && e.start_time_ticks.unwrap_or(0) == start)
-                    .then(|| event_ident(e).unwrap())
-            }) {
-                r.identities.push(s.clone());
-                r.subject = Some(s);
+    let wanted = selector(filter);
+    let matches = |pid: u32, start: u64, name: &str| match wanted {
+        Selector::PidStart(p, s) => pid == p && start == s,
+        Selector::Pid(p) => pid == p,
+        Selector::Name(n) => name.eq_ignore_ascii_case(n),
+    };
+    let mut found: Vec<Found> = Vec::new();
+    for frame in loaded.frames.iter().rev() {
+        for p in &frame.procs {
+            if matches(p.pid, p.start_time_ticks, &p.name)
+                && !found.iter().any(|f| {
+                    f.subject.pid == p.pid && f.subject.start_time_ticks == p.start_time_ticks
+                })
+            {
+                found.push(Found {
+                    subject: ident(p.pid, p.start_time_ticks, &p.name),
+                    proc: Some((frame.ts_ms, p.clone())),
+                    last_ts: frame.ts_ms,
+                    failures: 0,
+                });
             }
         }
     }
-    if r.identities.len() > 1 {
-        r.identities.sort_by_key(|s| s.start_time_ticks);
+    for e in events {
+        let Some(s) = event_ident(e) else { continue };
+        if !matches(s.pid, s.start_time_ticks, &s.name) {
+            continue;
+        }
+        match found.iter_mut().find(|f| event_matches(e, &f.subject)) {
+            Some(f) => f.last_ts = f.last_ts.max(e.ts_ms),
+            None => found.push(Found {
+                subject: s,
+                proc: None,
+                last_ts: e.ts_ms,
+                failures: 0,
+            }),
+        }
     }
-    r
+    for f in &mut found {
+        f.failures = events
+            .iter()
+            .filter(|e| e.kind == "repeated_connection_failure" && event_matches(e, &f.subject))
+            .count();
+    }
+    let latest_ts = loaded.frames.last().map(|f| f.ts_ms);
+    let connecting = |f: &Found| {
+        f.proc
+            .as_ref()
+            .filter(|(ts, _)| Some(*ts) == latest_ts)
+            .map_or(0, |(_, p)| p.connecting)
+    };
+    let by_name = matches!(wanted, Selector::Name(_));
+    // `min_by_key` keeps the first of equal keys, which is the newest.
+    let best = found.iter().enumerate().min_by_key(|(_, f)| {
+        std::cmp::Reverse(if by_name {
+            (
+                f.failures > 0 || connecting(f) > 0,
+                f.proc
+                    .as_ref()
+                    .is_some_and(|(ts, _)| Some(*ts) == latest_ts),
+                f.last_ts,
+            )
+        } else {
+            (f.proc.is_some(), false, f.last_ts)
+        })
+    });
+    let Some((best, _)) = best else {
+        return Lookup::default();
+    };
+    let name_matches = (by_name && found.len() > 1).then(|| {
+        let list = found
+            .iter()
+            .take(10)
+            .map(|f| {
+                format!(
+                    "{}@{} ({} connecting, {} failure event(s))",
+                    f.subject.pid,
+                    f.subject.start_time_ticks,
+                    connecting(f),
+                    f.failures
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "{} processes matched this name: {list}. This summary covers {}@{}; select another \
+             with `--process <pid>@<start_time_ticks>`.",
+            found.len(),
+            found[best].subject.pid,
+            found[best].subject.start_time_ticks
+        )
+    });
+    let mut identities: Vec<Subject> = found.iter().map(|f| f.subject.clone()).collect();
+    identities.sort_by_key(|s| (s.start_time_ticks, s.pid));
+    let chosen = found.swap_remove(best);
+    let (seen_ts, proc) = chosen.proc.map_or((0, None), |(ts, p)| (ts, Some(p)));
+    Lookup {
+        subject: Some(chosen.subject),
+        proc,
+        seen_ts,
+        identities,
+        name_matches,
+    }
 }
 
 fn event_matches(e: &Event, s: &Subject) -> bool {
     e.pid == Some(s.pid) && e.start_time_ticks.unwrap_or(0) == s.start_time_ticks
 }
 
-fn identity_limitations(ids: &[Subject]) -> Option<String> {
+fn identity_limitations(lookup_note: Option<&str>, ids: &[Subject]) -> Option<String> {
+    if let Some(note) = lookup_note {
+        return Some(note.to_string());
+    }
     if ids.len() < 2 {
         return None;
     }
@@ -287,9 +321,13 @@ fn base_limitations(ctx: &Context) -> Vec<String> {
     if let Some(f) = loaded.frames.last() {
         if f.pids_permission_denied > 0 {
             v.push(format!(
-                "{} process(es) could not be inspected; their sockets appear as unattributed.",
+                "{} process(es) could not be inspected; their sockets appear as unattributed, and \
+                 sockets in a network namespace with no inspectable process are not listed.",
                 f.pids_permission_denied
             ));
+        }
+        if f.pids_truncated {
+            v.push("The process limit was reached; some processes were not inspected.".into());
         }
         if f.sockets_unattributed > 0 {
             v.push(format!(
@@ -321,14 +359,27 @@ fn diagnose_connectivity(ctx: &Context, filter: Option<&str>) -> Diagnosis {
     let subject = lookup.subject;
     let proc = lookup.proc;
     let identities = lookup.identities;
+    let name_matches = lookup.name_matches;
     let last_ts = loaded
         .frames
         .last()
         .map(|f| iso_utc_from_ms(f.ts_ms))
         .unwrap_or_else(|| "unknown time".into());
+    let seen_at = iso_utc_from_ms(lookup.seen_ts);
+    let gone = loaded
+        .frames
+        .last()
+        .is_some_and(|f| lookup.seen_ts < f.ts_ms);
     if let Some(p) = &proc {
+        if gone {
+            observations.push(format!(
+                "{} (pid {}) is not in the latest sample ({last_ts}); it has exited or no longer \
+                 owns a socket. The counts below are from its last sample.",
+                p.name, p.pid
+            ));
+        }
         observations.push(format!(
-            "At {last_ts}, {} (pid {}) owned {} socket(s): {} established, {} connecting, {} \
+            "At {seen_at}, {} (pid {}) owned {} socket(s): {} established, {} connecting, {} \
              listening/unconnected.",
             p.name, p.pid, p.sockets, p.established, p.connecting, p.listening
         ));
@@ -371,7 +422,7 @@ fn diagnose_connectivity(ctx: &Context, filter: Option<&str>) -> Diagnosis {
                 supporting_evidence: ev,
             });
         }
-        if p.established > 0 && fails.is_empty() && p.connecting == 0 {
+        if !gone && p.established > 0 && fails.is_empty() && p.connecting == 0 {
             candidates.push(Candidate {
                 statement: format!(
                     "TCP connections from {} appear established at the last sample. A reported \
@@ -487,7 +538,7 @@ fn diagnose_connectivity(ctx: &Context, filter: Option<&str>) -> Diagnosis {
         candidate_explanations: candidates,
         limitations: {
             let mut l = base_limitations(ctx);
-            l.extend(identity_limitations(&identities));
+            l.extend(identity_limitations(name_matches.as_deref(), &identities));
             l
         },
         subject_identities: identities,
@@ -502,6 +553,12 @@ fn diagnose_slow(ctx: &Context, filter: Option<&str>) -> Diagnosis {
     let subject = lookup.subject;
     let proc = lookup.proc;
     let identities = lookup.identities;
+    let name_matches = lookup.name_matches;
+    let seen_at = iso_utc_from_ms(lookup.seen_ts);
+    let gone = loaded
+        .frames
+        .last()
+        .is_some_and(|f| lookup.seen_ts < f.ts_ms);
     let spikes: Vec<&Event> = ctx
         .events
         .iter()
@@ -543,11 +600,16 @@ fn diagnose_slow(ctx: &Context, filter: Option<&str>) -> Diagnosis {
         });
     }
     if let Some(p) = &proc {
+        let when = if gone {
+            format!("at {seen_at} and is not in the latest sample")
+        } else {
+            "in the latest sample".to_string()
+        };
         observations.push(format!(
-            "{} (pid {}) had {} established and {} connecting socket(s) in the latest sample.",
+            "{} (pid {}) had {} established and {} connecting socket(s) {when}.",
             p.name, p.pid, p.established, p.connecting
         ));
-        if p.connecting > 0 {
+        if !gone && p.connecting > 0 {
             candidates.push(Candidate {
                 statement: format!(
                     "{} has connection attempts that have not completed; retransmission waits \
@@ -576,7 +638,7 @@ fn diagnose_slow(ctx: &Context, filter: Option<&str>) -> Diagnosis {
         candidate_explanations: candidates,
         limitations: {
             let mut l = base_limitations(ctx);
-            l.extend(identity_limitations(&identities));
+            l.extend(identity_limitations(name_matches.as_deref(), &identities));
             l
         },
         suggested_checks: vec![
@@ -595,6 +657,7 @@ fn diagnose_bandwidth(ctx: &Context, filter: Option<&str>) -> Diagnosis {
     let lookup = resolve_subject(loaded, &ctx.events, filter);
     let subject = lookup.subject;
     let identities = lookup.identities;
+    let name_matches = lookup.name_matches;
     let last = loaded.frames.last();
     let mut top: Vec<&ProcFrame> = last.map(|f| f.procs.iter().collect()).unwrap_or_default();
     top.sort_by(|a, b| b.activity.cmp(&a.activity).then(a.pid.cmp(&b.pid)));
@@ -649,7 +712,7 @@ fn diagnose_bandwidth(ctx: &Context, filter: Option<&str>) -> Diagnosis {
         candidate_explanations: candidates,
         limitations: {
             let mut l = base_limitations(ctx);
-            l.extend(identity_limitations(&identities));
+            l.extend(identity_limitations(name_matches.as_deref(), &identities));
             l
         },
         suggested_checks: vec![
@@ -712,6 +775,7 @@ mod tests {
             sockets_unattributed: 1,
             sockets_ambiguous: 0,
             pids_permission_denied: 4,
+            pids_truncated: false,
         }
     }
 
@@ -1065,6 +1129,65 @@ mod tests {
         );
         assert!(!d.candidate_explanations.is_empty());
         assert!(!d.limitations.is_empty());
+        let _ = std::fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn exited_process_is_not_reported_as_still_connected() {
+        let now = 10_000_000i64;
+        let store = seeded_store("gone", now);
+        let other = ProcFrame {
+            pid: 99,
+            name: "sshd".into(),
+            sockets: 1,
+            listening: 1,
+            ..Default::default()
+        };
+        store.append_frame(&frame(now - 1000, other)).unwrap();
+        for topic in [Topic::Connectivity, Topic::Slow] {
+            let (_, d) = diagnose(&store, topic, Some("curl"), 60, now);
+            assert!(
+                d.observations
+                    .iter()
+                    .any(|o| o.contains("not in the latest sample")),
+                "{topic:?}: {:?}",
+                d.observations
+            );
+            assert!(
+                !d.observations
+                    .iter()
+                    .any(|o| o.contains("socket(s) in the latest sample")),
+                "{topic:?}: {:?}",
+                d.observations
+            );
+        }
+        let _ = std::fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn name_selector_prefers_the_failing_process() {
+        let now = 10_000_000i64;
+        let store = seeded_store("twocurls", now);
+        let healthy = ProcFrame {
+            pid: 88,
+            start_time_ticks: 880,
+            name: "curl".into(),
+            sockets: 1,
+            established: 1,
+            ..Default::default()
+        };
+        // The healthy process is listed first in the newest sample.
+        let mut newest = frame(now - 1000, healthy);
+        newest.procs.push(curl());
+        store.append_frame(&newest).unwrap();
+        let (_, d) = diagnose(&store, Topic::Connectivity, Some("curl"), 60, now);
+        assert_eq!(d.subject.as_ref().unwrap().pid, 77);
+        assert_eq!(d.subject_identities.len(), 2);
+        assert!(
+            d.limitations.iter().any(|l| l.contains("88@880")),
+            "{:?}",
+            d.limitations
+        );
         let _ = std::fs::remove_dir_all(&store.dir);
     }
 }

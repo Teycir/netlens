@@ -4,6 +4,7 @@
 use crate::model::*;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -27,7 +28,8 @@ const MAX_EXE_HASH_BYTES: u64 = 4 * 1024 * 1024;
 /// Bound the in-process executable hash cache.
 const MAX_HASH_CACHE_ENTRIES: usize = 256;
 
-type HashKey = (String, u64, u64, i64, i64, u64);
+/// inode, device, mtime, ctime (each with nanoseconds) and length.
+type HashKey = (u64, u64, i64, i64, i64, i64, u64);
 static HASH_CACHE: OnceLock<Mutex<HashMap<HashKey, String>>> = OnceLock::new();
 
 /// Raw record parsed from `/proc/<pid>/net/{tcp,tcp6,udp,udp6}`.
@@ -225,7 +227,7 @@ pub fn parse_net_dev(content: &str) -> Vec<IfaceSample> {
             continue;
         }
         out.push(IfaceSample {
-            name: name.trim().to_string(),
+            name: clean_text(name.trim().to_string()),
             rx_bytes: f[0].parse().unwrap_or(0),
             tx_bytes: f[8].parse().unwrap_or(0),
         });
@@ -255,12 +257,14 @@ struct FdScan {
     pids_scanned: u32,
     pids_fd_visible: u32,
     pids_permission_denied: u32,
+    pids_truncated: bool,
 }
 
 fn process_name(pid: u32) -> String {
-    fs::read_to_string(format!("/proc/{pid}/comm"))
+    // comm is chosen by the process: it may hold any bytes, including escapes.
+    fs::read(format!("/proc/{pid}/comm"))
         .ok()
-        .map(|s| s.trim().trim_end_matches(')').to_string())
+        .map(|b| clean_text(String::from_utf8_lossy(&b).trim().to_string()))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "?".to_string())
 }
@@ -319,16 +323,21 @@ fn read_passwd_users() -> HashMap<u32, String> {
         .unwrap_or_default()
 }
 
-fn executable_hash(path: &Path, meta: &fs::Metadata) -> Option<String> {
+/// Fingerprint an executable. Callers pass `/proc/<pid>/exe`, which opens the
+/// image the process is running; a path string could name a planted file.
+fn executable_hash(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_EXE_HASH_BYTES {
         return None;
     }
     let key = (
-        path.to_string_lossy().to_string(),
         meta.ino(),
         meta.dev(),
         meta.mtime(),
         meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
         meta.len(),
     );
     let cache = HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -337,7 +346,11 @@ fn executable_hash(path: &Path, meta: &fs::Metadata) -> Option<String> {
     {
         return Some(value.clone());
     }
-    let bytes = fs::read(path).ok()?;
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(MAX_EXE_HASH_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {
         hash ^= u64::from(byte);
@@ -407,13 +420,11 @@ fn deep_proc(pid: u32, expected_start: u64, users: &HashMap<u32, String>) -> Dee
     let exe_path = fs::read_link(format!("{base}/exe")).ok();
     let exe = exe_path
         .as_ref()
-        .map(|p| truncate_chars(&p.to_string_lossy(), MAX_EXE_PATH_CHARS));
-    let meta = exe_path
-        .as_ref()
-        .and_then(|p| fs::metadata(p).ok())
-        .or_else(|| fs::metadata(format!("{base}/exe")).ok());
-    let hash_path = exe_path.unwrap_or_else(|| Path::new(&format!("{base}/exe")).to_path_buf());
-    let exe_hash = meta.as_ref().and_then(|m| executable_hash(&hash_path, m));
+        .map(|p| clean_text(truncate_chars(&p.to_string_lossy(), MAX_EXE_PATH_CHARS)));
+    // Both follow the kernel's link to the running image, never its path text.
+    let running = format!("{base}/exe");
+    let meta = fs::metadata(&running).ok();
+    let exe_hash = executable_hash(Path::new(&running));
     let (exe_inode, exe_device) = meta.map_or((None, None), |m| (Some(m.ino()), Some(m.dev())));
     let net_ns = fs::read_link(format!("{base}/ns/net"))
         .ok()
@@ -459,12 +470,17 @@ fn identity_unchanged(pid: u32, start_time_ticks: u64) -> bool {
 }
 
 fn scan_fds(euid: u32) -> FdScan {
+    scan_fds_capped(euid, MAX_PIDS_PER_SAMPLE)
+}
+
+fn scan_fds_capped(euid: u32, max_pids: usize) -> FdScan {
     let mut scan = FdScan {
         owners: HashMap::new(),
         pid_netns: HashMap::new(),
         pids_scanned: 0,
         pids_fd_visible: 0,
         pids_permission_denied: 0,
+        pids_truncated: false,
     };
     let Ok(entries) = fs::read_dir("/proc") else {
         return scan;
@@ -474,7 +490,8 @@ fn scan_fds(euid: u32) -> FdScan {
         let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
-        if scan.pids_scanned as usize >= MAX_PIDS_PER_SAMPLE {
+        if scan.pids_scanned as usize >= max_pids {
+            scan.pids_truncated = true;
             break;
         }
         scan.pids_scanned += 1;
@@ -589,6 +606,7 @@ fn build_snapshot(
         pids_fd_visible: scan.pids_fd_visible,
         pids_permission_denied: scan.pids_permission_denied,
         netns_scanned,
+        pids_truncated: scan.pids_truncated,
         ..Default::default()
     };
 
@@ -786,12 +804,19 @@ fn build_snapshot(
     });
 
     cov.note = if cov.pids_permission_denied > 0 {
-        "Some processes could not be inspected; their sockets appear as unattributed.".into()
+        "Some processes could not be inspected. Their sockets appear as unattributed, and \
+         sockets in a network namespace with no inspectable process are not listed at all."
+            .into()
     } else {
         "All readable processes were inspected; unattributed sockets are typically kernel or "
             .to_string()
             + "closed-owner sockets."
     };
+    if cov.pids_truncated {
+        cov.note.push_str(&format!(
+            " Only the first {MAX_PIDS_PER_SAMPLE} processes were inspected."
+        ));
+    }
 
     Snapshot {
         ts_ms,
@@ -1071,6 +1096,7 @@ mod tests {
             pids_scanned: 1,
             pids_fd_visible: 1,
             pids_permission_denied: 0,
+            pids_truncated: false,
         };
         let snap = build_snapshot(123, raw, scan, 1000, vec![], 2);
         assert_eq!(snap.coverage.netns_scanned, 2);
@@ -1152,6 +1178,7 @@ mod tests {
             pids_scanned: 2,
             pids_fd_visible: 2,
             pids_permission_denied: 0,
+            pids_truncated: false,
         };
         let snap = build_snapshot(123, raw, scan, 1000, vec![], 1);
         let shared = &snap.connections[0];
@@ -1197,6 +1224,7 @@ mod tests {
             pids_scanned: 1,
             pids_fd_visible: 1,
             pids_permission_denied: 0,
+            pids_truncated: false,
         };
         let (sockets, scanned) = read_all_sockets(&scan(start + 1));
         assert!(sockets.is_empty());
@@ -1227,10 +1255,89 @@ mod tests {
             pids_scanned: 1,
             pids_fd_visible: 1,
             pids_permission_denied: 0,
+            pids_truncated: false,
         };
         let snap = build_snapshot(123, raw, scan, 1000, vec![], 1);
         assert!(snap.processes[0].listeners_truncated);
         assert!(!snap.processes[0].remotes_truncated);
         assert!(!snap.processes[0].connecting_remotes_truncated);
+    }
+
+    /// Run a copy of /bin/sh under `name`; it blocks on stdin until killed.
+    fn shell_named(tag: &str, name: &str) -> (std::process::Child, std::path::PathBuf) {
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("netlens-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(name);
+        fs::copy("/bin/sh", &exe).unwrap();
+        for _ in 0..50 {
+            match Command::new(&exe)
+                .args(["-c", "echo ready; read x"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+            {
+                // spawn() can return before the kernel has renamed the task,
+                // so wait until the new program is actually running.
+                Ok(mut child) => {
+                    let mut ready = [0u8; 6];
+                    child
+                        .stdout
+                        .as_mut()
+                        .unwrap()
+                        .read_exact(&mut ready)
+                        .unwrap();
+                    return (child, exe);
+                }
+                // Another test thread may briefly hold the copy open.
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        panic!("could not start {}", exe.display());
+    }
+
+    fn stop(mut child: std::process::Child, exe: &Path) {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(exe.parent().unwrap());
+    }
+
+    #[test]
+    fn process_names_keep_parentheses_and_lose_control_characters() {
+        let (child, exe) = shell_named("paren", "(sd-pam)");
+        assert_eq!(process_name(child.id()), "(sd-pam)");
+        stop(child, &exe);
+        let (child, exe) = shell_named("escape", "a\x1b[2J\nb");
+        assert_eq!(process_name(child.id()), "a?[2J?b");
+        stop(child, &exe);
+    }
+
+    #[test]
+    fn executable_hash_follows_the_running_image_not_its_path() {
+        let (child, exe) = shell_named("exehash", "sh");
+        let running = format!("/proc/{}/exe", child.id());
+        let expected = executable_hash(Path::new("/bin/sh")).expect("small shell");
+        fs::remove_file(&exe).unwrap();
+        fs::write(exe.with_file_name("sh (deleted)"), b"decoy").unwrap();
+        assert!(
+            fs::read_link(&running)
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("sh (deleted)")
+        );
+        let deep = deep_proc(child.id(), 0, &HashMap::new());
+        assert_eq!(deep.exe_hash, Some(expected));
+        stop(child, &exe);
+    }
+
+    #[test]
+    fn process_limit_is_reported() {
+        let scan = scan_fds_capped(effective_uid(), 1);
+        assert!(scan.pids_truncated);
+        let snap = build_snapshot(1, vec![], scan, effective_uid(), vec![], 0);
+        assert!(snap.coverage.pids_truncated);
+        assert!(snap.coverage.note.contains("Only the first"));
+        assert!(Frame::from(&snap).pids_truncated);
     }
 }

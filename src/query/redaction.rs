@@ -32,6 +32,10 @@ pub fn endpoint_class(ep: &str) -> &'static str {
         };
     }
     if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
+        // `::ffff:a.b.c.d` is the IPv4 address a.b.c.d on a dual-stack socket.
+        if let Some(v4) = v6.to_ipv4_mapped() {
+            return endpoint_class(&v4.to_string());
+        }
         let s = v6.segments();
         return if v6.is_loopback() {
             "loopback"

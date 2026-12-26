@@ -48,6 +48,7 @@ fn frame(ts_ms: i64, procs: Vec<ProcFrame>) -> Frame {
         sockets_unattributed: 0,
         sockets_ambiguous: 0,
         pids_permission_denied: 0,
+        pids_truncated: false,
     }
 }
 
@@ -585,4 +586,17 @@ fn listener_and_destination_truncation_are_independent() {
         }),
         ("low".to_string(), true)
     );
+}
+
+#[test]
+fn compare_with_an_empty_window_warns_instead_of_reporting_new_processes() {
+    let now = 10_000_000i64;
+    let proc = pf(10, 100, "python", 2, 0, &["10.0.0.5:443"]);
+    let (store, dir) = store_with("compare-empty", &[frame(now - 1000, vec![proc])]);
+    let (_, data) = compare(&store, 120, 60, 50, now).unwrap();
+    assert_eq!((data.samples_a, data.samples_b), (0, 1));
+    assert!(data.changes.is_empty());
+    assert_eq!(data.total_changes, 0);
+    assert!(data.warning.unwrap().contains("Window A"));
+    let _ = std::fs::remove_dir_all(dir);
 }

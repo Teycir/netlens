@@ -31,7 +31,9 @@ Under the state directory (`NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` >
 History and events are each capped by size (`--max-bytes`, default 8 MiB) and
 retention (`--retention-s`, default 3600s). The collector validates explicit
 bounds: interval 250 ms-1 h, retention 1-86400 s, max bytes 1 KiB-1 GiB.
-The cap is per file, not a combined total for all state files. The collector
+The cap is per file, not a combined total for all state files. An over-budget
+trim cuts to about three quarters of the cap, so the file is not rewritten on
+every sample. The collector
 enforces it before every append by trimming older records to make room for the
 serialized record, so successful collector operations under the single-writer
 model do not exceed the cap. This assumes normal filesystem behavior and no
@@ -45,8 +47,13 @@ history write.
 ## Local file protection and single collector
 
 Because history, events, latest snapshots, and export files can contain remote
-endpoints, the state directory is created/tightened to mode `0700` and state and
-export files are created with mode `0600` (owner-only). `--out` export files
+endpoints, the state directory is created with mode `0700` and state and
+export files are created with mode `0600` (owner-only). The default location is
+tightened back to `0700`; an existing directory named by `NETLENS_STATE_DIR`
+keeps its mode. The collector refuses a directory owned by another user, and
+refuses symlinked, hard-linked or foreign-owned files inside it. Control and
+bidirectional-override characters in process names, executable paths and other
+stored text are replaced with `?`. `--out` export files
 are also written `0600`.
 
 `monitor` and `tui` take an advisory lock (`monitor.lock`) in the state

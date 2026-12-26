@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Maximum frames parsed for one query (bounds read time and memory).
@@ -55,6 +55,11 @@ pub fn state_dir() -> PathBuf {
     {
         return PathBuf::from(p);
     }
+    default_state_dir()
+}
+
+/// The location NetLens picks when NETLENS_STATE_DIR is not set.
+fn default_state_dir() -> PathBuf {
     if let Ok(x) = std::env::var("XDG_STATE_HOME")
         && !x.is_empty()
     {
@@ -183,27 +188,31 @@ fn trim_jsonl<T: DeserializeOwned>(
     if meta.len() <= max_bytes && !enforce_age {
         return Ok(false);
     }
-    let content = fs::read_to_string(path)?;
+    // Read bytes: one damaged record must not stop every later trim.
+    let mut content = Vec::new();
+    open_state_file(OpenOptions::new().read(true), path)?.read_to_end(&mut content)?;
+    let lines = || content.split(|&b| b == b'\n').filter(|l| !l.is_empty());
+    let parse = |l: &[u8]| serde_json::from_slice::<T>(l).ok();
+    // Over budget: cut below the cap so the following appends fit without
+    // rewriting the whole file on every sample.
+    let target = if meta.len() > max_bytes {
+        max_bytes - max_bytes / 4
+    } else {
+        max_bytes
+    };
     let cutoff = now_ms - (retention_s as i64) * 1000;
     if enforce_age && meta.len() <= max_bytes {
         // Cheap early exit: newest-first, if any old line would survive, stop.
-        let all_fresh = content
-            .lines()
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| serde_json::from_str::<T>(l).ok())
-            .all(|v| timestamp(&v) >= cutoff);
+        let all_fresh = lines().filter_map(parse).all(|v| timestamp(&v) >= cutoff);
         if all_fresh {
             return Ok(false);
         }
     }
-    let mut kept: Vec<&str> = Vec::new();
+    let mut kept: Vec<&[u8]> = Vec::new();
     let mut bytes: u64 = 0;
-    let mut first_fresh: Option<&str> = None;
-    for line in content.lines().rev() {
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<T>(line) else {
+    let mut first_fresh: Option<&[u8]> = None;
+    for line in lines().rev() {
+        let Some(v) = parse(line) else {
             continue;
         };
         if timestamp(&v) < cutoff {
@@ -213,7 +222,8 @@ fn trim_jsonl<T: DeserializeOwned>(
             first_fresh = Some(line);
         }
         let len = line.len() as u64 + 1;
-        if bytes + len > max_bytes {
+        // The newest record is kept whenever it fits the hard cap.
+        if bytes + len > target && !(kept.is_empty() && len <= max_bytes) {
             break;
         }
         kept.push(line);
@@ -228,11 +238,11 @@ fn trim_jsonl<T: DeserializeOwned>(
         kept.push(l);
     }
     kept.reverse();
-    let mut out = kept.join("\n");
+    let mut out = kept.join(&b'\n');
     if !out.is_empty() {
-        out.push('\n');
+        out.push(b'\n');
     }
-    atomic_write(path, out.as_bytes())?;
+    write_state_file(path, &out)?;
     Ok(true)
 }
 
@@ -267,13 +277,15 @@ impl Store {
     pub fn lock_collector(&self) -> std::io::Result<CollectorLock> {
         self.ensure_dir()?;
         let path = self.dir.join("monitor.lock");
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&path)?;
+        let mut file = open_state_file(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600),
+            &path,
+        )?;
         let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
         match file.try_lock() {
             Ok(()) => {
@@ -315,13 +327,13 @@ impl Store {
     pub fn write_latest(&self, snap: &Snapshot) -> std::io::Result<()> {
         self.ensure_dir()?;
         let json = serde_json::to_vec(snap).map_err(|e| std::io::Error::other(e.to_string()))?;
-        atomic_write(&self.latest_path(), &json)
+        write_state_file(&self.latest_path(), &json)
     }
 
     pub fn write_heartbeat(&self, hb: &Heartbeat) -> std::io::Result<()> {
         self.ensure_dir()?;
         let json = serde_json::to_vec(hb).map_err(|e| std::io::Error::other(e.to_string()))?;
-        atomic_write(&self.heartbeat_path(), &json)
+        write_state_file(&self.heartbeat_path(), &json)
     }
 
     /// Trim history to the retention window and byte budget (keeps newest).
@@ -580,8 +592,18 @@ impl Default for Store {
     }
 }
 
-/// Create `dir` (and parents) with owner-only permissions (0700).
+/// Effective UID of this process.
+fn euid() -> u32 {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// Create a directory (and parents) with owner-only permissions (0700) and
+/// refuse one that belongs to another user, who could otherwise redirect our
+/// writes (for example a root collector pointed at a user's directory). An
+/// existing directory keeps its mode unless it is the default NetLens location.
 pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    let existed = dir.is_dir();
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true).mode(0o700);
     match builder.create(dir) {
@@ -589,9 +611,49 @@ pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
-    // Tighten a pre-existing state directory left with a broader mode.
-    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    let owner = fs::metadata(dir)?.uid();
+    if owner != euid() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "{} belongs to uid {owner}, not uid {}; refusing to write there. Set \
+                 NETLENS_STATE_DIR to a directory owned by this user",
+                dir.display(),
+                euid()
+            ),
+        ));
+    }
+    if existed && dir.starts_with(default_state_dir()) {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
     Ok(())
+}
+
+/// Open a file inside the state directory. Symlinks are never followed, and the
+/// result must be a regular file with a single link, owned by this user, so a
+/// planted link cannot redirect a write. Callers must not pass truncate, which
+/// would act before these checks.
+fn open_state_file(opts: &mut OpenOptions, path: &Path) -> std::io::Result<File> {
+    let refuse = |why: &str| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("refusing to use {}: {why}", path.display()),
+        )
+    };
+    let file = opts
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) => refuse("it is a symbolic link"),
+            _ => e,
+        })?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() > 1 || meta.uid() != euid() {
+        return Err(refuse(
+            "not a singly-linked regular file owned by this user",
+        ));
+    }
+    Ok(file)
 }
 
 /// Write a file containing captured metadata with owner-only permissions.
@@ -611,12 +673,14 @@ pub fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
 /// newline, terminate it first so the next record starts on its own line and
 /// remains readable; the damaged line is still skipped by parsers.
 fn open_private_append(path: &Path) -> std::io::Result<File> {
-    let mut f = OpenOptions::new()
-        .read(true)
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut f = open_state_file(
+        OpenOptions::new()
+            .read(true)
+            .create(true)
+            .append(true)
+            .mode(0o600),
+        path,
+    )?;
     let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
     let len = f.metadata()?.len();
     if len > 0 {
@@ -630,17 +694,28 @@ fn open_private_append(path: &Path) -> std::io::Result<File> {
     Ok(f)
 }
 
-fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+/// Atomically replace a file inside the state directory. The temporary file is
+/// created exclusively, and the rename replaces a link instead of following it.
+pub fn write_state_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    if let Err(e) = write_private_file(&tmp, data) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
-    if let Err(e) = fs::rename(&tmp, path) {
+    let written = open_state_file(
+        OpenOptions::new().write(true).create_new(true).mode(0o600),
+        &tmp,
+    )
+    .and_then(|mut f| {
+        f.write_all(data)?;
+        f.flush()
+    })
+    .and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
         let _ = fs::remove_file(&tmp);
-        return Err(e);
     }
-    Ok(())
+    written
 }
 
 /// True when the PID still exists in `/proc` (Linux, current namespace).
@@ -748,6 +823,7 @@ mod tests {
             sockets_unattributed: 0,
             sockets_ambiguous: 0,
             pids_permission_denied: 0,
+            pids_truncated: false,
         }
     }
 
@@ -934,15 +1010,14 @@ mod tests {
             .with_extension(format!("tmp.{}", std::process::id()));
         assert!(!tmp.exists(), "temp file left behind: {}", tmp.display());
 
-        // A failed temp write (read-only existing temp file, non-root) must also
-        // remove the temp file instead of leaving it behind.
+        // A stale temporary file from an earlier crash is replaced, even when
+        // it is read-only.
         fs::remove_dir(s.latest_path()).unwrap();
         fs::write(&tmp, b"old").unwrap();
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o400)).unwrap();
-        if fs::OpenOptions::new().write(true).open(&tmp).is_err() {
-            assert!(s.write_latest(&snap).is_err());
-            assert!(!tmp.exists(), "temp file left after write error");
-        }
+        s.write_latest(&snap).unwrap();
+        assert!(!tmp.exists(), "temp file left behind");
+        assert!(s.try_read_latest().unwrap().is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1142,6 +1217,78 @@ mod tests {
         })
         .unwrap();
         assert_eq!(seen, vec!["last".to_string(), exact, "first".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn planted_links_are_never_written_through() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let base = tmpdir("links");
+        let dir = base.join("state");
+        fs::create_dir_all(&dir).unwrap();
+        let victim = base.join("victim");
+        fs::write(&victim, "keep me\n").unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o644)).unwrap();
+        let s = Store::at(&dir);
+        for name in ["monitor.lock", "history.jsonl", "events.jsonl"] {
+            symlink(&victim, dir.join(name)).unwrap();
+        }
+        assert!(s.lock_collector().is_err());
+        assert!(s.append_frame(&frame(1000)).is_err());
+        assert!(s.try_trim_history_strict(60, 0, 100_000).is_err());
+        // A planted temporary-file link is removed, not followed.
+        let tmp = format!("latest.tmp.{}", std::process::id());
+        symlink(&victim, dir.join(tmp)).unwrap();
+        write_state_file(&s.latest_path(), b"{}").unwrap();
+        // Hard links are refused as well.
+        fs::remove_file(dir.join("history.jsonl")).unwrap();
+        fs::hard_link(&victim, dir.join("history.jsonl")).unwrap();
+        assert!(s.append_frame(&frame(1000)).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me\n");
+        let mode = fs::metadata(&victim).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn existing_directory_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmpdir("keepmode");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        Store::at(&dir).append_frame(&frame(1000)).unwrap();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_utf8_record_does_not_block_trimming() {
+        let dir = tmpdir("badutf8");
+        let s = Store::at(&dir);
+        s.append_frame(&frame(1000)).unwrap();
+        let mut f = open_private_append(&s.history_path()).unwrap();
+        f.write_all(b"\xff\xfe broken\n").unwrap();
+        for i in 2..20 {
+            s.append_frame(&frame(i * 1000)).unwrap();
+        }
+        let cap = fs::metadata(s.history_path()).unwrap().len() / 2;
+        assert!(s.try_trim_history_strict(3600, cap, 100_000).unwrap());
+        assert_eq!(s.read_frames(0).last().unwrap().ts_ms, 19_000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn over_budget_trim_leaves_headroom() {
+        let dir = tmpdir("headroom");
+        let s = Store::at(&dir);
+        for i in 0..200 {
+            s.append_frame(&frame(i * 1000)).unwrap();
+        }
+        let cap = fs::metadata(s.history_path()).unwrap().len() - 1;
+        assert!(s.trim_history_strict(3600, cap, 300_000));
+        let after = fs::metadata(s.history_path()).unwrap().len();
+        assert!(after <= cap - cap / 4, "{after} of {cap}");
+        assert!(after > cap / 2, "trimmed too far: {after} of {cap}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

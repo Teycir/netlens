@@ -758,6 +758,7 @@ version = "0.10.3"
 dependencies = [
  "clap",
  "crossterm",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",

@@ -243,7 +243,7 @@ impl App {
         let res = (|| -> io::Result<()> {
             store::ensure_private_dir(&export_dir)?;
             let body = serde_json::to_string_pretty(&bundle).map_err(io::Error::other)?;
-            store::write_private_file(&path, body.as_bytes())
+            store::write_state_file(&path, body.as_bytes())
         })();
         self.message = match res {
             Ok(()) => {
@@ -1057,6 +1057,7 @@ mod tests {
             sockets_unattributed: 0,
             sockets_ambiguous: 0,
             pids_permission_denied: 0,
+            pids_truncated: false,
         });
         key(&mut app, '/');
         assert!(app.editing_search);
@@ -1097,6 +1098,7 @@ mod tests {
             sockets_unattributed: 0,
             sockets_ambiguous: 0,
             pids_permission_denied: 0,
+            pids_truncated: false,
         });
         assert_eq!(app.sort, SortMode::Activity);
         assert_eq!(app.process_list()[0].name, "alpha");
@@ -1154,6 +1156,7 @@ mod tests {
                 sockets_unattributed: 0,
                 sockets_ambiguous: 0,
                 pids_permission_denied: 0,
+                pids_truncated: false,
             })
             .unwrap();
 
@@ -1292,6 +1295,7 @@ mod tests {
             sockets_unattributed: 0,
             sockets_ambiguous: 0,
             pids_permission_denied: 0,
+            pids_truncated: false,
         });
         app.events = vec![Event {
             ts_ms: now,

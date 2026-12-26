@@ -1,7 +1,40 @@
 //! Data model shared by the collector, the history store, the read-only query
 //! layer, the TUI, and the JSON envelope emitted to agents.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Characters that can forge, hide or reorder terminal and report lines.
+fn is_unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// Replace unsafe characters in text that another process or a state file
+/// controls (process names, executable paths) with `?`.
+pub fn clean_text(s: String) -> String {
+    if s.chars().any(is_unsafe_char) {
+        s.chars()
+            .map(|c| if is_unsafe_char(c) { '?' } else { c })
+            .collect()
+    } else {
+        s
+    }
+}
+
+fn de_clean<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).map(clean_text)
+}
+
+fn de_clean_opt<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d).map(|o| o.map(clean_text))
+}
+
+fn de_clean_vec<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Vec::<String>::deserialize(d).map(|v| v.into_iter().map(clean_text).collect())
+}
 
 /// Version tag for every machine-readable query response.
 pub const SCHEMA_VERSION: &str = "netlens.query.v1";
@@ -86,6 +119,7 @@ pub struct OwnerIdentity {
     /// Linux starttime ticks; `0` when unavailable.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub start_time_ticks: u64,
+    #[serde(deserialize_with = "de_clean")]
     pub process: String,
 }
 
@@ -107,6 +141,7 @@ pub struct Connection {
     /// Process start time paired with `pid`; `None` when unattributed or legacy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_time_ticks: Option<u64>,
+    #[serde(default, deserialize_with = "de_clean_opt")]
     pub process: Option<String>,
     pub attribution: Attribution,
     /// Why attribution is missing or ambiguous; `null` when attributed.
@@ -128,6 +163,7 @@ pub struct ProcInfo {
     /// Distinguishes recycled PIDs across samples; 0 when unavailable.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub start_time_ticks: u64,
+    #[serde(deserialize_with = "de_clean")]
     pub name: String,
     /// Sockets owned by this process at this sample.
     pub sockets: u32,
@@ -140,11 +176,14 @@ pub struct ProcInfo {
     /// Documented connection-activity score, never bytes.
     pub activity: u32,
     /// Distinct remote endpoints, capped for bounded output.
+    #[serde(default, deserialize_with = "de_clean_vec")]
     pub remotes: Vec<String>,
     /// Distinct remote endpoints seen on sockets in a connecting state.
+    #[serde(default, deserialize_with = "de_clean_vec")]
     pub connecting_remotes: Vec<String>,
     /// Distinct local endpoints of listening/bound sockets, capped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "de_clean_vec")]
     pub listeners: Vec<String>,
     /// True when `remotes` was capped.
     pub remotes_truncated: bool,
@@ -162,9 +201,11 @@ pub struct ProcInfo {
     pub uid: Option<u32>,
     /// Login name for `uid` from `/etc/passwd`, when found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "de_clean_opt")]
     pub user: Option<String>,
     /// Executable path from `/proc/<pid>/exe`, bounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "de_clean_opt")]
     pub exe: Option<String>,
     /// Executable inode from metadata, when readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,15 +218,18 @@ pub struct ProcInfo {
     pub exe_hash: Option<String>,
     /// Network namespace link target from `/proc/<pid>/ns/net`, when readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "de_clean_opt")]
     pub net_ns: Option<String>,
     /// Container ID parsed from `/proc/<pid>/cgroup`, when readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "de_clean_opt")]
     pub container_id: Option<String>,
 }
 
 /// One network interface counter reading.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IfaceSample {
+    #[serde(deserialize_with = "de_clean")]
     pub name: String,
     pub rx_bytes: u64,
     pub tx_bytes: u64,
@@ -204,6 +248,9 @@ pub struct Coverage {
     pub sockets_attributed: u32,
     pub sockets_unattributed: u32,
     pub sockets_ambiguous: u32,
+    /// True when more processes existed than one sample inspects.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pids_truncated: bool,
     pub note: String,
 }
 
@@ -223,6 +270,7 @@ pub struct ProcFrame {
     pub pid: u32,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub start_time_ticks: u64,
+    #[serde(deserialize_with = "de_clean")]
     pub name: String,
     pub sockets: u32,
     pub established: u32,
@@ -230,11 +278,14 @@ pub struct ProcFrame {
     pub listening: u32,
     pub activity: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "de_clean_vec")]
     pub remotes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "de_clean_vec")]
     pub connecting_remotes: Vec<String>,
     /// Local endpoints (`addr:port`) of listening or bound sockets, capped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "de_clean_vec")]
     pub listeners: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub remotes_truncated: u32,
@@ -248,19 +299,24 @@ pub struct ProcFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "de_clean_opt")]
     pub user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "de_clean_opt")]
     pub exe: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exe_inode: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exe_device: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "de_clean_opt")]
     pub exe_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "de_clean_opt")]
     pub net_ns: Option<String>,
     /// Container ID parsed from `/proc/<pid>/cgroup`, when readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "de_clean_opt")]
     pub container_id: Option<String>,
 }
 
@@ -326,6 +382,9 @@ pub struct Frame {
     pub sockets_unattributed: u32,
     pub sockets_ambiguous: u32,
     pub pids_permission_denied: u32,
+    /// True when the per-sample process limit was reached.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pids_truncated: bool,
 }
 
 impl From<&Snapshot> for Frame {
@@ -366,6 +425,7 @@ impl From<&Snapshot> for Frame {
             sockets_unattributed: s.coverage.sockets_unattributed,
             sockets_ambiguous: s.coverage.sockets_ambiguous,
             pids_permission_denied: s.coverage.pids_permission_denied,
+            pids_truncated: s.coverage.pids_truncated,
         }
     }
 }
@@ -393,7 +453,9 @@ impl Severity {
 /// One supporting observation behind an event.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EvidenceItem {
+    #[serde(deserialize_with = "de_clean")]
     pub label: String,
+    #[serde(deserialize_with = "de_clean")]
     pub value: String,
 }
 
@@ -401,21 +463,27 @@ pub struct EvidenceItem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Event {
     pub ts_ms: i64,
+    #[serde(deserialize_with = "de_clean")]
     pub ts: String,
     /// Stable machine kind, e.g. `repeated_connection_failure`.
+    #[serde(deserialize_with = "de_clean")]
     pub kind: String,
     pub severity: Severity,
     pub pid: Option<u32>,
     /// Process start time paired with `pid`; `None` for system events/legacy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_time_ticks: Option<u64>,
+    #[serde(default, deserialize_with = "de_clean_opt")]
     pub process: Option<String>,
     /// Short plain-language headline. Never calls a peer malicious.
+    #[serde(deserialize_with = "de_clean")]
     pub title: String,
     /// Plain-language explanation of what was observed.
+    #[serde(deserialize_with = "de_clean")]
     pub explanation: String,
     pub evidence: Vec<EvidenceItem>,
     /// `"high"` | `"medium"` | `"low"`
+    #[serde(deserialize_with = "de_clean")]
     pub confidence: String,
 }
 
