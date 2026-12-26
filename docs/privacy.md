@@ -18,7 +18,8 @@ Under the state directory (`NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` >
 - `history.jsonl` — compact frames: timestamp, per-interface byte counters,
   interface rates, per-process connection counts and (bounded) remote endpoints,
   attribution quality counters. No payloads, no command lines, no full
-  connection tables beyond bounded remotes (`MAX_REMOTES_PER_PROCESS = 32`).
+  connection tables beyond bounded remotes (`MAX_REMOTES_PER_PROCESS = 32`)
+  and bounded local listen/bind endpoints (`MAX_LISTENERS_PER_PROCESS = 16`).
   Ambiguous shared sockets keep at most `MAX_OWNER_CANDIDATES = 32` candidate
   owners and set `owner_candidates_truncated` when more existed.
 - `events.jsonl` — derived heuristic events with their evidence (which may

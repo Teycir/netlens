@@ -11,6 +11,8 @@ use std::sync::{Mutex, OnceLock};
 
 /// Maximum distinct remote endpoints kept per process (bounds output size).
 pub const MAX_REMOTES_PER_PROCESS: usize = 32;
+/// Maximum listening/bound local endpoints recorded per process.
+pub const MAX_LISTENERS_PER_PROCESS: usize = 16;
 /// Cap how many PIDs are inspected per sample so a pathological PID table
 /// cannot make a sample unbounded.
 pub const MAX_PIDS_PER_SAMPLE: usize = 8192;
@@ -520,11 +522,11 @@ pub fn activity_score(established: u32, connecting: u32, other_non_listening: u3
 }
 
 /// Collect one point-in-time snapshot. Pure read of `/proc`.
-fn capped_keys(map: BTreeMap<String, ()>, truncated: &mut bool) -> Vec<String> {
+fn capped_keys(map: BTreeMap<String, ()>, cap: usize, truncated: &mut bool) -> Vec<String> {
     let mut keys: Vec<String> = map.into_keys().collect();
-    if keys.len() > MAX_REMOTES_PER_PROCESS {
+    if keys.len() > cap {
         *truncated = true;
-        keys.truncate(MAX_REMOTES_PER_PROCESS);
+        keys.truncate(cap);
     }
     keys
 }
@@ -573,6 +575,7 @@ fn build_snapshot(
         other: u32,
         remotes: BTreeMap<String, ()>,
         connecting_remotes: BTreeMap<String, ()>,
+        listeners: BTreeMap<String, ()>,
     }
     let mut aggs: BTreeMap<(u32, u64), Agg> = BTreeMap::new();
 
@@ -665,6 +668,7 @@ fn build_snapshot(
                 other: 0,
                 remotes: BTreeMap::new(),
                 connecting_remotes: BTreeMap::new(),
+                listeners: BTreeMap::new(),
             });
             agg.sockets += 1;
             let is_connecting =
@@ -672,7 +676,10 @@ fn build_snapshot(
             match s.state.as_str() {
                 "established" => agg.established += 1,
                 _ if is_connecting => agg.connecting += 1,
-                "listen" | "unconnected" => agg.listening += 1,
+                "listen" | "unconnected" => {
+                    agg.listening += 1;
+                    agg.listeners.insert(s.local.clone(), ());
+                }
                 _ => agg.other += 1,
             }
             if let Some(r) = &s.remote {
@@ -703,8 +710,13 @@ fn build_snapshot(
     let mut processes = Vec::with_capacity(aggs.len());
     for ((pid, _start), a) in aggs {
         let mut truncated = false;
-        let remotes = capped_keys(a.remotes, &mut truncated);
-        let connecting_remotes = capped_keys(a.connecting_remotes, &mut truncated);
+        let remotes = capped_keys(a.remotes, MAX_REMOTES_PER_PROCESS, &mut truncated);
+        let connecting_remotes = capped_keys(
+            a.connecting_remotes,
+            MAX_REMOTES_PER_PROCESS,
+            &mut truncated,
+        );
+        let listeners = capped_keys(a.listeners, MAX_LISTENERS_PER_PROCESS, &mut truncated);
         let deep = deep_proc(pid, a.start_time_ticks, &users);
         processes.push(ProcInfo {
             pid,
@@ -717,6 +729,7 @@ fn build_snapshot(
             activity: activity_score(a.established, a.connecting, a.other),
             remotes,
             connecting_remotes,
+            listeners,
             remotes_truncated: truncated,
             ppid: deep.ppid,
             uid: deep.uid,
@@ -1039,14 +1052,31 @@ mod tests {
                 .collect::<BTreeMap<_, _>>()
         };
         let mut truncated = false;
-        let remotes = capped_keys(fill(MAX_REMOTES_PER_PROCESS + 1), &mut truncated);
+        let remotes = capped_keys(
+            fill(MAX_REMOTES_PER_PROCESS + 1),
+            MAX_REMOTES_PER_PROCESS,
+            &mut truncated,
+        );
         assert_eq!(remotes.len(), MAX_REMOTES_PER_PROCESS);
         assert!(truncated);
 
         let mut connecting_truncated = false;
-        let connecting = capped_keys(fill(MAX_REMOTES_PER_PROCESS + 1), &mut connecting_truncated);
+        let connecting = capped_keys(
+            fill(MAX_REMOTES_PER_PROCESS + 1),
+            MAX_REMOTES_PER_PROCESS,
+            &mut connecting_truncated,
+        );
         assert_eq!(connecting.len(), MAX_REMOTES_PER_PROCESS);
         assert!(connecting_truncated);
+
+        let mut listeners_truncated = false;
+        let listeners = capped_keys(
+            fill(MAX_LISTENERS_PER_PROCESS + 1),
+            MAX_LISTENERS_PER_PROCESS,
+            &mut listeners_truncated,
+        );
+        assert_eq!(listeners.len(), MAX_LISTENERS_PER_PROCESS);
+        assert!(listeners_truncated);
     }
 
     #[test]

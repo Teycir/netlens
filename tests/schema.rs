@@ -344,6 +344,8 @@ fn connection_and_event_defs_cover_ambiguous_and_system_cases() {
         "known_remote_endpoints": ["10.0.0.5:443"],
         "remote_endpoints_truncated": false,
         "known_ports": [443],
+        "known_listen_endpoints": ["0.0.0.0:8080"],
+        "listen_endpoints_truncated": false,
         "active_hours_utc": [18],
         "active_days_utc": [6]
     });

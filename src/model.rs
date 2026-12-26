@@ -143,6 +143,9 @@ pub struct ProcInfo {
     pub remotes: Vec<String>,
     /// Distinct remote endpoints seen on sockets in a connecting state.
     pub connecting_remotes: Vec<String>,
+    /// Distinct local endpoints of listening/bound sockets, capped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listeners: Vec<String>,
     /// True when `remotes` was capped.
     pub remotes_truncated: bool,
     /// Parent PID from `/proc/<pid>/stat`, when readable.
@@ -224,6 +227,9 @@ pub struct ProcFrame {
     pub remotes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connecting_remotes: Vec<String>,
+    /// Local endpoints (`addr:port`) of listening or bound sockets, capped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listeners: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub remotes_truncated: u32,
     /// Optional deep attribution fields. Older history frames load as `None`.
@@ -317,6 +323,7 @@ impl From<&Snapshot> for Frame {
                     activity: p.activity,
                     remotes: p.remotes.clone(),
                     connecting_remotes: p.connecting_remotes.clone(),
+                    listeners: p.listeners.clone(),
                     remotes_truncated: u32::from(p.remotes_truncated),
                     ppid: p.ppid,
                     uid: p.uid,

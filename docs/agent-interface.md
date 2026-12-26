@@ -120,9 +120,10 @@ Filters: `--process <pid|name|pid@start_time_ticks>` (exact name case-insensitiv
 
 - `window_s`, `min_baseline_samples`, `samples_in_window`, `total_processes`,
   `processes[]`, `truncated`, `baseline_note`
-- `processes[]`: `{ pid, start_time_ticks, name, samples_in_window, earlier_samples_in_window, baseline_ready, first_seen, last_seen, latest_sockets, peak_sockets, latest_activity, peak_activity, known_remote_endpoints, remote_endpoints_truncated, known_ports, active_hours_utc, active_days_utc }`
+- `processes[]`: `{ pid, start_time_ticks, name, samples_in_window, earlier_samples_in_window, baseline_ready, first_seen, last_seen, latest_sockets, peak_sockets, latest_activity, peak_activity, known_remote_endpoints, remote_endpoints_truncated, known_ports, known_listen_endpoints, listen_endpoints_truncated, active_hours_utc, active_days_utc }`
   (`known_remote_endpoints` is capped at 32 and sorted; `known_ports`,
-  `active_hours_utc`, and `active_days_utc` are sorted; `baseline_ready` is
+  `known_listen_endpoints`, `active_hours_utc`, and `active_days_utc` are
+  sorted; `baseline_ready` is
   true when `samples_in_window >= min_baseline_samples`. `active_days_utc`
   holds UTC weekdays 0=Sunday..6=Saturday. `earlier_samples_in_window`
   excludes the newest frame and is the count anomaly readiness is judged
@@ -146,6 +147,12 @@ skipped and counted in `processes_below_baseline`.
 - `anomalies[]`: `{ kind, severity, confidence, pid, start_time_ticks, process, title, explanation, evidence[{label,value}], first_seen, last_seen, limitations[] }`
 - `kind`: `new_destination` | `port_anomaly` | `connection_burst` |
   `new_listener` | `destination_churn`
+- `new_listener` fires on a listening-count increase OR on local listen/bind
+  endpoints (`addr:port`, capped at 16 per process per frame) not seen in
+  baseline samples — so a port swap with an unchanged count is still caught.
+  When baseline history predates listener-endpoint collection, the finding
+  falls back to count comparison and says so in `limitations`. Evidence may
+  include `new_listen_endpoint` items.
 - `severity`: `info` | `notice` | `attention`; `confidence`: `high` | `medium` | `low`.
   Severity and confidence are separate. Confidence combines three signals:
   baseline depth (earlier sample count), deviation magnitude (per-kind

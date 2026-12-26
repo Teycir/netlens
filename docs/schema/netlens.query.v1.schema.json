@@ -613,6 +613,8 @@
         "known_remote_endpoints",
         "remote_endpoints_truncated",
         "known_ports",
+        "known_listen_endpoints",
+        "listen_endpoints_truncated",
         "active_hours_utc",
         "active_days_utc"
       ],
@@ -638,6 +640,11 @@
           "type": "array",
           "items": { "type": "integer" }
         },
+        "known_listen_endpoints": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "listen_endpoints_truncated": { "type": "boolean" },
         "active_hours_utc": {
           "type": "array",
           "items": { "type": "integer" }

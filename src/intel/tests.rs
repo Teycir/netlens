@@ -444,3 +444,50 @@ fn anomaly_confidence_rises_with_baseline_depth_and_magnitude() {
     assert_eq!(dest.confidence, "high");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn new_listener_detects_port_swap_with_flat_count() {
+    let now = 40_000_000i64;
+    let mut base = pf(55, 700, "nginx", 2, 1, &[]);
+    base.listeners = vec!["0.0.0.0:80".into()];
+    let mut frames: Vec<Frame> = (0..6)
+        .map(|i| frame(now - 12_000 + i * 1000, vec![base.clone()]))
+        .collect();
+    // Same listening count, different local endpoint: a port swap.
+    let mut swapped = pf(55, 700, "nginx", 2, 1, &[]);
+    swapped.listeners = vec!["0.0.0.0:8080".into()];
+    frames.push(frame(now, vec![swapped]));
+    let (store, dir) = store_with("listener-swap", &frames);
+    let (_, data) = anomalies(&store, 60, None, 6, 100, now + 1000);
+    let listener = data
+        .anomalies
+        .iter()
+        .find(|a| a.kind == "new_listener")
+        .expect("new_listener finding for port swap");
+    assert!(listener.title.contains("new listening endpoint"));
+    assert!(
+        listener
+            .evidence
+            .iter()
+            .any(|e| e.label == "new_listen_endpoint" && e.value == "0.0.0.0:8080")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn baselines_report_known_listen_endpoints() {
+    let now = 50_000_000i64;
+    let mut proc = pf(66, 800, "ssh", 1, 1, &[]);
+    proc.listeners = vec!["0.0.0.0:22".into()];
+    let frames: Vec<Frame> = (0..3)
+        .map(|i| frame(now - 6000 + i * 1000, vec![proc.clone()]))
+        .collect();
+    let (store, dir) = store_with("baseline-listeners", &frames);
+    let (_, data) = baselines(&store, 60, None, 2, 50, now + 1000);
+    assert_eq!(
+        data.processes[0].known_listen_endpoints,
+        vec!["0.0.0.0:22".to_string()]
+    );
+    assert!(!data.processes[0].listen_endpoints_truncated);
+    let _ = std::fs::remove_dir_all(&dir);
+}

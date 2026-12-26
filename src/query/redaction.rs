@@ -70,6 +70,7 @@ pub fn redact_frame(f: &Frame) -> Frame {
             .map(|p| ProcFrame {
                 remotes: redact_vec(&p.remotes),
                 connecting_remotes: redact_vec(&p.connecting_remotes),
+                listeners: redact_vec(&p.listeners),
                 ..p.clone()
             })
             .collect(),

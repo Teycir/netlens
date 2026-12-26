@@ -57,6 +57,11 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] `timeline`: bounded reconstruction of what stored history observed for a process selector or a whole window — first/last observations, new destinations, listener increases, and deep-attribution identity changes, each with evidence, confidence, and limitations.
 - [x] MCP tool `netlens_timeline` and `netlens.timeline`-style query schema coverage.
 
+## Listening-port history (v0.10.2)
+
+- [x] Frames record bounded local listen/bind endpoints per process (`listeners`, cap 16), flowing through snapshots, history, redacted exports, and baselines (`known_listen_endpoints`).
+- [x] `new_listener` detects endpoint-level changes, including port swaps that keep the listening count flat; older history without endpoint data falls back to count comparison with a stated limitation.
+
 ## Confidence scoring (v0.10.1)
 
 - [x] Anomaly confidence derives from baseline depth (earlier sample count), deviation magnitude (per-kind strength), and observation completeness instead of a flat `medium`. Truncated endpoint observations still cap destination findings at `low`.

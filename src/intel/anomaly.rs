@@ -93,6 +93,9 @@ struct HistAcc {
     listening_max: u32,
     remotes: BTreeSet<String>,
     ports: BTreeSet<u16>,
+    /// Local listen/bind endpoints seen in baseline samples. Empty for
+    /// history recorded before listener endpoints were collected.
+    listeners: BTreeSet<String>,
     /// Any baseline sample had its remote-endpoint list truncated.
     dest_truncated: bool,
 }
@@ -280,6 +283,7 @@ pub fn anomalies_with_thresholds(
                     listening_max: p.listening,
                     remotes: BTreeSet::new(),
                     ports: BTreeSet::new(),
+                    listeners: BTreeSet::new(),
                     dest_truncated: false,
                 });
                 acc.samples = acc.samples.saturating_add(1);
@@ -294,6 +298,7 @@ pub fn anomalies_with_thresholds(
                     }
                     acc.remotes.insert(endpoint.clone());
                 }
+                acc.listeners.extend(p.listeners.iter().cloned());
             }
         }
 
@@ -507,41 +512,106 @@ pub fn anomalies_with_thresholds(
                 ));
             }
 
-            if p.listening > acc.listening_max && p.listening > 0 {
+            // Listener endpoints: a port swap that keeps the socket count
+            // flat still shows up as a new local endpoint. Endpoint diffs are
+            // only trusted when the baseline recorded listener endpoints;
+            // older history falls back to the count comparison.
+            let baseline_has_listeners = acc.listening_max > 0;
+            let endpoint_diff_available = !acc.listeners.is_empty() || !baseline_has_listeners;
+            let mut new_listen_endpoints: Vec<&String> = Vec::new();
+            if endpoint_diff_available {
+                for ep in &p.listeners {
+                    if !acc.listeners.contains(ep) {
+                        new_listen_endpoints.push(ep);
+                    }
+                }
+            }
+            let count_increased = p.listening > acc.listening_max && p.listening > 0;
+            if count_increased || !new_listen_endpoints.is_empty() {
+                let mut ev = vec![
+                    EvidenceItem {
+                        label: "latest_listening".into(),
+                        value: p.listening.to_string(),
+                    },
+                    EvidenceItem {
+                        label: "baseline_max_listening".into(),
+                        value: acc.listening_max.to_string(),
+                    },
+                    EvidenceItem {
+                        label: "baseline_samples".into(),
+                        value: acc.samples.to_string(),
+                    },
+                ];
+                for ep in new_listen_endpoints.iter().take(5) {
+                    ev.push(EvidenceItem {
+                        label: "new_listen_endpoint".into(),
+                        value: (*ep).clone(),
+                    });
+                }
+                let mut limitations = Vec::new();
+                if baseline_has_listeners && acc.listeners.is_empty() {
+                    limitations.push(
+                        "Baseline samples predate listener-endpoint collection; the \
+                         comparison used listening counts only."
+                            .into(),
+                    );
+                }
+                if p.remotes_truncated != 0 || acc.dest_truncated {
+                    limitations.push(
+                        "Remote-endpoint observations were truncated in this window; \
+                         unrelated findings may be affected."
+                            .into(),
+                    );
+                }
+                let title = if !new_listen_endpoints.is_empty() {
+                    format!(
+                        "{} opened {} new listening endpoint(s)",
+                        p.name,
+                        new_listen_endpoints.len()
+                    )
+                } else {
+                    format!("{} now has a new listening socket", p.name)
+                };
                 out.push(anomaly(
                     "new_listener",
                     Severity::Notice,
                     p,
                     acc.first,
                     latest_ts,
-                    format!("{} now has a new listening socket", p.name),
+                    title,
                     format!(
                         "{} (pid {}) has {} listening socket(s) in the latest sample; the \
-                         earlier {} baseline samples had at most {}. New listeners can be \
-                         normal when a service starts or restarts.",
-                        p.name, p.pid, p.listening, acc.samples, acc.listening_max
+                         earlier {} baseline samples had at most {}.{} New listeners can \
+                         be normal when a service starts or restarts.",
+                        p.name,
+                        p.pid,
+                        p.listening,
+                        acc.samples,
+                        acc.listening_max,
+                        if new_listen_endpoints.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                " {} local endpoint(s) were not seen in the baseline.",
+                                new_listen_endpoints.len()
+                            )
+                        }
                     ),
-                    vec![
-                        EvidenceItem {
-                            label: "latest_listening".into(),
-                            value: p.listening.to_string(),
-                        },
-                        EvidenceItem {
-                            label: "baseline_max_listening".into(),
-                            value: acc.listening_max.to_string(),
-                        },
-                        EvidenceItem {
-                            label: "baseline_samples".into(),
-                            value: acc.samples.to_string(),
-                        },
-                    ],
+                    ev,
                     anomaly_confidence(
                         acc.samples,
-                        listener_strength(p.listening - acc.listening_max),
+                        listener_strength(
+                            (p.listening.saturating_sub(acc.listening_max))
+                                .max(new_listen_endpoints.len() as u32),
+                        ),
                         false,
                     ),
                     false,
                 ));
+                // Attach listener-specific limitations to the emitted anomaly.
+                if let Some(last) = out.last_mut() {
+                    last.limitations.extend(limitations);
+                }
             }
         }
     }

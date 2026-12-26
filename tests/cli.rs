@@ -953,6 +953,7 @@ fn deep_attribution_graph_and_history_commands_report_evidence() {
         activity: 6,
         remotes: vec!["10.0.0.5:443".into(), "203.0.113.9:8443".into()],
         connecting_remotes: vec![],
+        listeners: vec!["0.0.0.0:8080".into()],
         remotes_truncated: 0,
         ppid: Some(1),
         uid: Some(1000),

@@ -32,6 +32,10 @@ pub struct ProcessBaseline {
     pub remote_endpoints_truncated: bool,
     /// Distinct destination ports seen in the window, sorted.
     pub known_ports: Vec<u16>,
+    /// Distinct local listen/bind endpoints seen in the window, capped.
+    pub known_listen_endpoints: Vec<String>,
+    /// True when listen endpoint observations were capped or truncated.
+    pub listen_endpoints_truncated: bool,
     /// UTC hours (0-23) with at least one observed sample.
     pub active_hours_utc: Vec<u8>,
     /// UTC weekdays (0=Sunday .. 6=Saturday) with at least one observed sample.
@@ -62,6 +66,7 @@ struct BaselineAcc {
     peak_activity: u32,
     remotes: BTreeSet<String>,
     ports: BTreeSet<u16>,
+    listeners: BTreeSet<String>,
     hours: BTreeSet<u8>,
     days: BTreeSet<u8>,
     remotes_truncated: bool,
@@ -106,6 +111,7 @@ pub fn baselines(
                 peak_activity: p.activity,
                 remotes: BTreeSet::new(),
                 ports: BTreeSet::new(),
+                listeners: BTreeSet::new(),
                 hours: BTreeSet::new(),
                 days: BTreeSet::new(),
                 remotes_truncated: false,
@@ -127,6 +133,7 @@ pub fn baselines(
                 }
                 acc.remotes.insert(endpoint.clone());
             }
+            acc.listeners.extend(p.listeners.iter().cloned());
         }
     }
     let total = map.len();
@@ -136,6 +143,9 @@ pub fn baselines(
             let mut remotes: Vec<String> = a.remotes.into_iter().collect();
             let truncated = remotes.len() > MAX_BASELINE_DESTINATIONS;
             remotes.truncate(MAX_BASELINE_DESTINATIONS);
+            let mut listeners: Vec<String> = a.listeners.into_iter().collect();
+            let listen_truncated = listeners.len() > MAX_BASELINE_DESTINATIONS;
+            listeners.truncate(MAX_BASELINE_DESTINATIONS);
             let in_latest = latest_keys.contains(&ProcKey {
                 pid: a.pid,
                 start_time_ticks: a.start_time_ticks,
@@ -156,6 +166,8 @@ pub fn baselines(
                 known_remote_endpoints: remotes,
                 remote_endpoints_truncated: truncated || a.remotes_truncated,
                 known_ports: a.ports.into_iter().collect(),
+                known_listen_endpoints: listeners,
+                listen_endpoints_truncated: listen_truncated || a.remotes_truncated,
                 active_hours_utc: a.hours.into_iter().collect(),
                 active_days_utc: a.days.into_iter().collect(),
             }

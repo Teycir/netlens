@@ -81,7 +81,10 @@ The `intel` module reads history frames like other queries and never writes.
 hours and weekdays, and socket/activity peaks per `(pid, start_time_ticks)`
 identity. `anomalies` compares the latest sample with earlier samples in the
 same window: new destination, new destination port, connection burst, new
-listener, and destination churn. Rule thresholds are tunable per query via
+listener, and destination churn. `new_listener` also diffs bounded local
+listen/bind endpoints per frame (`listeners`, cap 16) so port swaps with an
+unchanged count are caught; baselines expose `known_listen_endpoints`. Rule
+thresholds are tunable per query via
 `AnomalyThresholds` (`--churn-min`, `--burst-*` flags; clamped). Processes with
 fewer earlier samples than `--min-samples` are skipped. Findings carry evidence,
 qualitative confidence, severity, and limitations. See `docs/roadmap.md` for

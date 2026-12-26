@@ -348,13 +348,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.10.1  
-**Tests:** 132 passing (108 unit, 20 CLI integration, 4 schema conformance)  
+**Version:** v0.10.2  
+**Tests:** 134 passing (110 unit, 20 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
 Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, timeline reconstruction, MCP protocol/tool handling, and log formatting/filtering.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.10.1 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.10.2 as a release candidate for local use and testing.
 
 ---
 
@@ -373,6 +373,17 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 ## 📜 Changelog
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.10.2 — 2026-12-26
+
+**Added**
+- Listening-port history: each frame now records bounded local listen/bind endpoints per process (`listeners`, cap 16), flowing through snapshots, `history.jsonl`, `latest.json`, and exports. `baselines` rows gain `known_listen_endpoints` and `listen_endpoints_truncated`.
+- `new_listener` anomalies now diff listener endpoints, not just counts — a process swapping listening ports while keeping the same count is still flagged, with `new_listen_endpoint` evidence items. History recorded before this change falls back to count comparison with an explicit limitation.
+- Listener endpoints are redacted alongside remote endpoints in `--redact` exports.
+
+**Testing**
+- 134 tests passing: 110 unit, 20 CLI integration, 4 schema conformance.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.10.1 — 2026-12-26
 
