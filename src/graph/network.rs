@@ -5,7 +5,7 @@ use crate::query::{self, Loaded};
 use crate::selector::{matches_selector, parse_selector};
 use crate::store::Store;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_GRAPH_ENDPOINTS_PER_PROCESS: usize = 32;
 const MAX_GRAPH_NODES: usize = 2000;
@@ -95,6 +95,8 @@ struct GAcc {
     name: String,
     deep: DeepAttribution,
     remotes: BTreeMap<String, u32>,
+    /// Any sample had its remote-endpoint list truncated.
+    remotes_truncated: bool,
     peak_activity: u32,
     samples: u32,
 }
@@ -126,12 +128,14 @@ pub fn network_graph(
                 name: p.name.clone(),
                 deep: DeepAttribution::default(),
                 remotes: BTreeMap::new(),
+                remotes_truncated: false,
                 peak_activity: 0,
                 samples: 0,
             });
             acc.name = p.name.clone();
             acc.peak_activity = acc.peak_activity.max(p.activity);
             acc.samples = acc.samples.saturating_add(1);
+            acc.remotes_truncated |= p.remotes_truncated != 0;
             acc.deep.merge_frame(p);
             for ep in endpoints_of(p) {
                 let count = acc.remotes.entry(ep.clone()).or_insert(0);
@@ -155,8 +159,10 @@ pub fn network_graph(
     let mut nodes: BTreeMap<String, GraphNode> = BTreeMap::new();
     let mut edges: BTreeMap<(String, String, String), GraphEdge> = BTreeMap::new();
     let mut endpoints_truncated = false;
+    let mut observations_incomplete = false;
 
     for (key, acc) in proc_list {
+        observations_incomplete |= acc.remotes_truncated;
         let pid_id = format!("process:{}@{}", key.pid, key.start_time_ticks);
         insert_node(
             &mut nodes,
@@ -186,7 +192,8 @@ pub fn network_graph(
                 .unwrap_or_else(|| format!("pid {ppid}"));
             let mut node = empty_node(id.clone(), "parent_process", label);
             node.pid = Some(ppid);
-            node.ppid = Some(ppid);
+            // The parent's own parent is unknown; ppid is not the node's pid.
+            node.ppid = None;
             insert_node(&mut nodes, node);
             let mut ev = vec![EvidenceItem {
                 label: "ppid".into(),
@@ -351,7 +358,13 @@ pub fn network_graph(
     node_values.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.id.cmp(&b.id)));
     let nodes_truncated = node_values.len() > MAX_GRAPH_NODES;
     node_values.truncate(MAX_GRAPH_NODES);
-    let mut edge_values: Vec<GraphEdge> = edges.into_values().collect();
+    // Drop edges that reference nodes removed by truncation so every edge
+    // resolves to a node present in the output.
+    let node_ids: BTreeSet<&str> = node_values.iter().map(|n| n.id.as_str()).collect();
+    let mut edge_values: Vec<GraphEdge> = edges
+        .into_values()
+        .filter(|e| node_ids.contains(e.source.as_str()) && node_ids.contains(e.target.as_str()))
+        .collect();
     edge_values.sort_by(|a, b| {
         a.source
             .cmp(&b.source)
@@ -361,7 +374,7 @@ pub fn network_graph(
     let edges_truncated = edge_values.len() > MAX_GRAPH_EDGES;
     edge_values.truncate(MAX_GRAPH_EDGES);
 
-    let limitations = vec![
+    let mut limitations = vec![
         "Deep attribution fields come from /proc and may be missing for other users' \
          processes, older history frames, or short-lived processes."
             .into(),
@@ -379,6 +392,13 @@ pub fn network_graph(
          remote-side state are not observable."
             .into(),
     ];
+    if observations_incomplete {
+        limitations.push(
+            "Some processes had truncated remote-endpoint lists in this window; endpoint \
+             coverage may be incomplete."
+                .into(),
+        );
+    }
     let data = GraphData {
         window_s: since_s,
         samples_in_window: loaded.frames.len(),

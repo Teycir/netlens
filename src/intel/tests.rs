@@ -301,3 +301,32 @@ fn anomaly_thresholds_change_findings_and_are_reported() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn truncated_destination_observations_lower_confidence() {
+    let now = 70_000_000i64;
+    let base = pf(42, 500, "python", 1, 0, &["10.0.0.5:443"]);
+    let mut frames: Vec<Frame> = (0..6)
+        .map(|i| frame(now - 12_000 + i * 1000, vec![base.clone()]))
+        .collect();
+    let mut changed = pf(
+        42,
+        500,
+        "python",
+        1,
+        0,
+        &["10.0.0.5:443", "203.0.113.10:8443", "198.51.100.20:443"],
+    );
+    changed.remotes_truncated = 3;
+    frames.push(frame(now, vec![changed]));
+    let (store, dir) = store_with("truncated", &frames);
+    let (_, data) = anomalies(&store, 60, None, 6, 100, now + 1000);
+    let dest = data
+        .anomalies
+        .iter()
+        .find(|a| a.kind == "new_destination")
+        .expect("new_destination finding");
+    assert_eq!(dest.confidence, "low");
+    assert!(dest.limitations.iter().any(|l| l.contains("truncated")));
+    let _ = std::fs::remove_dir_all(&dir);
+}

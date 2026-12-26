@@ -263,6 +263,7 @@ pub fn attribution_summary(loaded: &Loaded) -> AttributionSummary {
                 pids_scanned: 0,
                 pids_fd_visible: 0,
                 pids_permission_denied: f.pids_permission_denied,
+                netns_scanned: 0,
                 sockets_total: f.sockets_total,
                 sockets_attributed: f
                     .sockets_total

@@ -188,6 +188,9 @@ pub struct Coverage {
     pub pids_scanned: u32,
     pub pids_fd_visible: u32,
     pub pids_permission_denied: u32,
+    /// Distinct network namespaces whose socket tables were read.
+    #[serde(default)]
+    pub netns_scanned: u32,
     pub sockets_total: u32,
     pub sockets_attributed: u32,
     pub sockets_unattributed: u32,

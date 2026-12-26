@@ -15,6 +15,10 @@ pub struct ProcessBaseline {
     pub start_time_ticks: u64,
     pub name: String,
     pub samples_in_window: u32,
+    /// Samples excluding the newest frame; anomaly checks require at least
+    /// `min_baseline_samples` earlier samples, so `earlier_samples_in_window`
+    /// is the count anomaly readiness is judged against.
+    pub earlier_samples_in_window: u32,
     /// True when the process has at least `min_baseline_samples` samples.
     pub baseline_ready: bool,
     pub first_seen: String,
@@ -74,6 +78,13 @@ pub fn baselines(
 ) -> (Loaded, BaselineData) {
     let loaded = query::load(store, since_s, now, true);
     let selector = parse_selector(process);
+    // Identities present in the newest frame: anomaly checks exclude that
+    // frame from the baseline, so it does not count as an earlier sample.
+    let latest_keys: BTreeSet<ProcKey> = loaded
+        .frames
+        .last()
+        .map(|f| f.procs.iter().map(|p| p.key()).collect())
+        .unwrap_or_default();
     let mut map: BTreeMap<ProcKey, BaselineAcc> = BTreeMap::new();
     for frame in &loaded.frames {
         let hour = utc_hour(frame.ts_ms);
@@ -125,11 +136,16 @@ pub fn baselines(
             let mut remotes: Vec<String> = a.remotes.into_iter().collect();
             let truncated = remotes.len() > MAX_BASELINE_DESTINATIONS;
             remotes.truncate(MAX_BASELINE_DESTINATIONS);
+            let in_latest = latest_keys.contains(&ProcKey {
+                pid: a.pid,
+                start_time_ticks: a.start_time_ticks,
+            });
             ProcessBaseline {
                 pid: a.pid,
                 start_time_ticks: a.start_time_ticks,
                 name: a.name,
                 samples_in_window: a.samples,
+                earlier_samples_in_window: a.samples.saturating_sub(u32::from(in_latest)),
                 baseline_ready: a.samples >= min_samples,
                 first_seen: iso_utc_from_ms(a.first),
                 last_seen: iso_utc_from_ms(a.last),

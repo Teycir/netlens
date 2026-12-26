@@ -2,7 +2,7 @@
 //! external commands, and never opens packet sockets.
 
 use crate::model::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::MetadataExt;
@@ -28,7 +28,7 @@ const MAX_HASH_CACHE_ENTRIES: usize = 256;
 type HashKey = (String, u64, u64, i64, i64, u64);
 static HASH_CACHE: OnceLock<Mutex<HashMap<HashKey, String>>> = OnceLock::new();
 
-/// Raw record parsed from `/proc/net/{tcp,tcp6,udp,udp6}`.
+/// Raw record parsed from `/proc/<pid>/net/{tcp,tcp6,udp,udp6}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawSocket {
     pub proto: String,
@@ -37,6 +37,9 @@ pub struct RawSocket {
     pub state: String,
     pub inode: u64,
     pub uid: u32,
+    /// Network-namespace inode the table was read from (`net:[N]` -> N).
+    /// Socket inode numbers are only unique within a namespace.
+    pub netns: u64,
 }
 
 pub fn effective_uid() -> u32 {
@@ -136,23 +139,49 @@ pub fn parse_net_table(content: &str, proto: &str) -> Vec<RawSocket> {
             state,
             inode,
             uid,
+            netns: 0,
         });
     }
     out
 }
 
-fn read_net_table(name: &str) -> Vec<RawSocket> {
-    let path = format!("/proc/net/{name}");
-    match fs::read_to_string(&path) {
-        Ok(s) => parse_net_table(&s, name),
-        Err(_) => Vec::new(),
-    }
+/// Extract the inode number from a `net:[N]` readlink target.
+fn netns_inum(link: &Path) -> Option<u64> {
+    let s = link.to_string_lossy();
+    s.strip_prefix("net:[")?.strip_suffix(']')?.parse().ok()
 }
 
-pub fn read_all_sockets() -> Vec<RawSocket> {
+/// Read one proc-net table through a process in the target namespace:
+/// `/proc/<pid>/net/<name>` shows that process's network namespace.
+fn read_net_table_via(pid: u32, name: &str) -> std::io::Result<Vec<RawSocket>> {
+    let path = format!("/proc/{pid}/net/{name}");
+    fs::read_to_string(&path).map(|s| parse_net_table(&s, name))
+}
+
+const NET_TABLES: [&str; 4] = ["tcp", "tcp6", "udp", "udp6"];
+
+/// Read socket tables for every network namespace that contains at least one
+/// fd-visible process. Each table is read once via a representative PID and
+/// tagged with its namespace inode so attribution cannot cross namespaces.
+fn read_all_sockets(scan: &FdScan) -> Vec<RawSocket> {
+    // netns inum -> candidate pids (a representative may exit mid-scan)
+    let mut reps: BTreeMap<u64, Vec<u32>> = BTreeMap::new();
+    for (&pid, &ns) in &scan.pid_netns {
+        reps.entry(ns).or_default().push(pid);
+    }
     let mut v = Vec::new();
-    for t in ["tcp", "tcp6", "udp", "udp6"] {
-        v.extend(read_net_table(t));
+    for (&ns, pids) in &reps {
+        for t in NET_TABLES {
+            for pid in pids {
+                if let Ok(mut sockets) = read_net_table_via(*pid, t) {
+                    for s in &mut sockets {
+                        s.netns = ns;
+                    }
+                    v.extend(sockets);
+                    break;
+                }
+            }
+        }
     }
     v
 }
@@ -183,10 +212,18 @@ pub fn read_ifaces() -> Vec<IfaceSample> {
         .unwrap_or_default()
 }
 
+/// (pid, name, start_time_ticks) owner tuple recorded per socket key.
+type OwnerEntry = (u32, String, u64);
+/// (socket inode, netns inum) -> candidate owners.
+type OwnerMap = HashMap<(u64, u64), Vec<OwnerEntry>>;
+
 /// Result of walking `/proc/<pid>/fd`.
 struct FdScan {
-    /// inode -> unique owning (pid, name, start_time_ticks) tuples
-    owners: HashMap<u64, Vec<(u32, String, u64)>>,
+    /// (socket inode, netns inum) -> unique owning (pid, name, start_time_ticks)
+    /// tuples. Socket inodes are only unique within a network namespace.
+    owners: OwnerMap,
+    /// pid -> network-namespace inode (`net:[N]` -> N), for fd-visible pids.
+    pid_netns: HashMap<u32, u64>,
     pids_scanned: u32,
     pids_fd_visible: u32,
     pids_permission_denied: u32,
@@ -372,12 +409,8 @@ fn deep_proc(pid: u32, expected_start: u64, users: &HashMap<u32, String>) -> Dee
     }
 }
 
-fn add_owner(
-    owners: &mut HashMap<u64, Vec<(u32, String, u64)>>,
-    inode: u64,
-    owner: (u32, String, u64),
-) {
-    let list = owners.entry(inode).or_default();
+fn add_owner(owners: &mut OwnerMap, key: (u64, u64), owner: OwnerEntry) {
+    let list = owners.entry(key).or_default();
     // A process can hold the same socket inode through duplicated FDs; that is
     // not shared ownership and must not be reported as ambiguous.
     if !list.contains(&owner) {
@@ -400,6 +433,7 @@ fn identity_unchanged(pid: u32, start_time_ticks: u64) -> bool {
 fn scan_fds(euid: u32) -> FdScan {
     let mut scan = FdScan {
         owners: HashMap::new(),
+        pid_netns: HashMap::new(),
         pids_scanned: 0,
         pids_fd_visible: 0,
         pids_permission_denied: 0,
@@ -439,6 +473,15 @@ fn scan_fds(euid: u32) -> FdScan {
             scan.pids_permission_denied += 1;
             continue;
         };
+        // Socket inodes are only unique within a network namespace; record the
+        // namespace so fd ownership cannot leak across namespaces.
+        let Some(netns) = fs::read_link(format!("/proc/{pid}/ns/net"))
+            .ok()
+            .and_then(|p| netns_inum(&p))
+        else {
+            continue;
+        };
+        scan.pid_netns.insert(pid, netns);
         let mut inodes = Vec::new();
         for fd in fds.flatten() {
             let Ok(link) = fs::read_link(fd.path()) else {
@@ -458,7 +501,11 @@ fn scan_fds(euid: u32) -> FdScan {
             continue;
         }
         for inode in inodes {
-            add_owner(&mut scan.owners, inode, (pid, pname.clone(), start));
+            add_owner(
+                &mut scan.owners,
+                (inode, netns),
+                (pid, pname.clone(), start),
+            );
         }
     }
     scan
@@ -484,10 +531,13 @@ fn capped_keys(map: BTreeMap<String, ()>, truncated: &mut bool) -> Vec<String> {
 
 pub fn collect_snapshot(ts_ms: i64) -> Snapshot {
     let euid = effective_uid();
-    let raw = read_all_sockets();
-    // Filter out zero-inode kernel rows from attribution scan lookups naturally.
     let scan = scan_fds(euid);
-    build_snapshot(ts_ms, raw, scan, euid, read_ifaces())
+    // Socket tables are read per network namespace discovered during the fd
+    // scan, so containers and other namespaces are covered, not just the
+    // collector's own namespace.
+    let raw = read_all_sockets(&scan);
+    let netns_scanned = scan.pid_netns.values().collect::<BTreeSet<_>>().len() as u32;
+    build_snapshot(ts_ms, raw, scan, euid, read_ifaces(), netns_scanned)
 }
 
 fn build_snapshot(
@@ -496,6 +546,7 @@ fn build_snapshot(
     mut scan: FdScan,
     euid: u32,
     ifaces: Vec<IfaceSample>,
+    netns_scanned: u32,
 ) -> Snapshot {
     // Stable owner order makes ambiguous attribution deterministic.
     for owners in scan.owners.values_mut() {
@@ -507,6 +558,7 @@ fn build_snapshot(
         pids_scanned: scan.pids_scanned,
         pids_fd_visible: scan.pids_fd_visible,
         pids_permission_denied: scan.pids_permission_denied,
+        netns_scanned,
         ..Default::default()
     };
 
@@ -544,7 +596,7 @@ fn build_snapshot(
                 false,
             )
         } else {
-            match scan.owners.get(&s.inode) {
+            match scan.owners.get(&(s.inode, s.netns)) {
                 Some(v) if v.len() == 1 => (
                     Attribution::Attributed,
                     Some(v[0].0),
@@ -934,9 +986,49 @@ mod tests {
     fn duplicate_fd_owner_is_not_ambiguous() {
         let mut owners = HashMap::new();
         let owner = (42u32, "curl".to_string(), 99u64);
-        add_owner(&mut owners, 777, owner.clone());
-        add_owner(&mut owners, 777, owner);
-        assert_eq!(owners.get(&777).map(Vec::len), Some(1));
+        add_owner(&mut owners, (777, 1), owner.clone());
+        add_owner(&mut owners, (777, 1), owner);
+        assert_eq!(owners.get(&(777, 1)).map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn socket_inodes_do_not_leak_across_network_namespaces() {
+        // The same inode number in two namespaces must not share ownership.
+        let raw = vec![
+            RawSocket {
+                proto: "tcp".into(),
+                local: "10.0.0.2:5000".into(),
+                remote: Some("198.51.100.1:443".into()),
+                state: "established".into(),
+                inode: 777,
+                uid: 1000,
+                netns: 4026531993,
+            },
+            RawSocket {
+                proto: "tcp".into(),
+                local: "172.17.0.2:5000".into(),
+                remote: Some("198.51.100.2:443".into()),
+                state: "established".into(),
+                inode: 777,
+                uid: 1000,
+                netns: 4026532000,
+            },
+        ];
+        let mut owners = HashMap::new();
+        owners.insert((777, 4026531993), vec![(10u32, "a".to_string(), 1u64)]);
+        let scan = FdScan {
+            owners,
+            pid_netns: HashMap::new(),
+            pids_scanned: 1,
+            pids_fd_visible: 1,
+            pids_permission_denied: 0,
+        };
+        let snap = build_snapshot(123, raw, scan, 1000, vec![], 2);
+        assert_eq!(snap.coverage.netns_scanned, 2);
+        assert_eq!(snap.connections[0].attribution, Attribution::Attributed);
+        assert_eq!(snap.connections[0].pid, Some(10));
+        assert_eq!(snap.connections[1].attribution, Attribution::Unattributed);
+        assert_eq!(snap.connections[1].pid, None);
     }
 
     #[test]
@@ -967,6 +1059,7 @@ mod tests {
                 state: "established".into(),
                 inode: 100,
                 uid: 1000,
+                netns: 4026531840,
             },
             RawSocket {
                 proto: "tcp".into(),
@@ -975,24 +1068,26 @@ mod tests {
                 state: "established".into(),
                 inode: 200,
                 uid: 1000,
+                netns: 4026531840,
             },
         ];
         let mut owners = HashMap::new();
         owners.insert(
-            100,
+            (100, 4026531840),
             vec![
                 (10u32, "a".to_string(), 1u64),
                 (11u32, "b".to_string(), 2u64),
             ],
         );
-        owners.insert(200, vec![(10u32, "a".to_string(), 1u64)]);
+        owners.insert((200, 4026531840), vec![(10u32, "a".to_string(), 1u64)]);
         let scan = FdScan {
             owners,
+            pid_netns: HashMap::new(),
             pids_scanned: 2,
             pids_fd_visible: 2,
             pids_permission_denied: 0,
         };
-        let snap = build_snapshot(123, raw, scan, 1000, vec![]);
+        let snap = build_snapshot(123, raw, scan, 1000, vec![], 1);
         let shared = &snap.connections[0];
         assert_eq!(shared.attribution, Attribution::Ambiguous);
         assert_eq!(shared.pid, None);

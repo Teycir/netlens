@@ -93,6 +93,8 @@ struct HistAcc {
     listening_max: u32,
     remotes: BTreeSet<String>,
     ports: BTreeSet<u16>,
+    /// Any baseline sample had its remote-endpoint list truncated.
+    dest_truncated: bool,
 }
 
 fn severity_rank(s: Severity) -> u8 {
@@ -113,11 +115,30 @@ fn anomaly(
     title: String,
     explanation: String,
     evidence: Vec<EvidenceItem>,
+    incomplete_observations: bool,
 ) -> Anomaly {
+    let mut limitations = vec![
+        "Derived from /proc socket metadata in the selected history window; payloads \
+         and per-process byte counters are not observed."
+            .into(),
+        "This is a deviation from the local baseline, not proof of malicious activity.".into(),
+    ];
+    if incomplete_observations {
+        limitations.push(
+            "Remote-endpoint observations were truncated in this window; destination-based \
+             findings may include false positives or miss real changes."
+                .into(),
+        );
+    }
     Anomaly {
         kind: kind.into(),
         severity,
-        confidence: "medium".into(),
+        confidence: if incomplete_observations {
+            "low"
+        } else {
+            "medium"
+        }
+        .into(),
         pid: p.pid,
         start_time_ticks: p.start_time_ticks,
         process: p.name.clone(),
@@ -126,12 +147,7 @@ fn anomaly(
         evidence,
         first_seen: iso_utc_from_ms(first_seen),
         last_seen: iso_utc_from_ms(last_seen),
-        limitations: vec![
-            "Derived from /proc socket metadata in the selected history window; payloads \
-             and per-process byte counters are not observed."
-                .into(),
-            "This is a deviation from the local baseline, not proof of malicious activity.".into(),
-        ],
+        limitations,
     }
 }
 
@@ -185,12 +201,14 @@ pub fn anomalies_with_thresholds(
                     listening_max: p.listening,
                     remotes: BTreeSet::new(),
                     ports: BTreeSet::new(),
+                    dest_truncated: false,
                 });
                 acc.samples = acc.samples.saturating_add(1);
                 acc.first = acc.first.min(frame.ts_ms);
                 acc.sockets_sum = acc.sockets_sum.saturating_add(p.sockets as u64);
                 acc.sockets_max = acc.sockets_max.max(p.sockets);
                 acc.listening_max = acc.listening_max.max(p.listening);
+                acc.dest_truncated |= p.remotes_truncated != 0;
                 for endpoint in endpoints_of(p) {
                     if let Some(port) = remote_port(endpoint) {
                         acc.ports.insert(port);
@@ -214,6 +232,8 @@ pub fn anomalies_with_thresholds(
             }
             evaluated = evaluated.saturating_add(1);
             let latest_ts = latest.ts_ms;
+            // Truncated destination lists make endpoint diffs unreliable.
+            let incomplete = p.remotes_truncated != 0 || acc.dest_truncated;
 
             let mut new_destinations: Vec<&String> = Vec::new();
             let mut seen_new: BTreeSet<&str> = BTreeSet::new();
@@ -263,6 +283,7 @@ pub fn anomalies_with_thresholds(
                         }
                         ev
                     },
+                    incomplete,
                 ));
             }
             for ep in new_destinations.iter().take(MAX_NEW_DESTINATION_ANOMALIES) {
@@ -293,6 +314,7 @@ pub fn anomalies_with_thresholds(
                             value: acc.remotes.len().to_string(),
                         },
                     ],
+                    incomplete,
                 ));
             }
 
@@ -337,6 +359,7 @@ pub fn anomalies_with_thresholds(
                                 value: acc.ports.len().to_string(),
                             },
                         ],
+                        incomplete,
                     ));
                 }
             }
@@ -381,6 +404,7 @@ pub fn anomalies_with_thresholds(
                             value: acc.samples.to_string(),
                         },
                     ],
+                    false,
                 ));
             }
 
@@ -412,6 +436,7 @@ pub fn anomalies_with_thresholds(
                             value: acc.samples.to_string(),
                         },
                     ],
+                    false,
                 ));
             }
         }

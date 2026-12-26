@@ -52,6 +52,16 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] Report host-to-container attribution and namespace limits (`container` graph nodes, `container_id` on history/trace rows, best-effort caveats).
 - [x] Keep container fields optional and bounded. Document that unprivileged users may not see all namespaces.
 
+## Review hardening (v0.9.0)
+
+- [x] Namespace-aware socket collection: proc-net tables are read once per network namespace via `/proc/<pid>/net/*`; socket-inode ownership is keyed by `(inode, netns)` so inodes cannot leak across namespaces.
+- [x] Bounded memory for history and event reads: chunked backward line iteration replaces whole-file loads.
+- [x] Trace parent resolution only selects identities that started no later than the child; temporally implausible parents are reported as unobserved.
+- [x] Graph edges are filtered to nodes that survive truncation; parent nodes no longer report their own PID as `ppid`.
+- [x] Truncation-aware evidence quality: destination-based anomaly findings drop to `low` confidence with an explicit limitation; `compare` rows gain `observations_incomplete`; the network graph notes incomplete endpoint coverage.
+- [x] Baseline rows expose `earlier_samples_in_window`, the count anomaly readiness is judged against.
+- [x] MCP `initialize` negotiates the protocol version against a supported list instead of echoing any request.
+
 ## Later
 
 - [ ] OpenTelemetry or Prometheus export after the local JSON contracts are stable.

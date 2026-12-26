@@ -166,14 +166,12 @@ fn unobserved_node(pid: u32, relation: &str) -> TraceNode {
 }
 
 fn resolve_parent(map: &BTreeMap<ProcKey, TAcc>, ppid: u32, child_start: u64) -> Option<&TAcc> {
+    // A parent must have started no later than the child; identities that
+    // started afterwards cannot be the original parent (PID reuse) and are
+    // left unresolved rather than guessed.
     map.values()
         .filter(|a| a.pid == ppid && a.start_time_ticks <= child_start)
         .max_by_key(|a| a.start_time_ticks)
-        .or_else(|| {
-            map.values()
-                .filter(|a| a.pid == ppid)
-                .max_by_key(|a| a.start_time_ticks)
-        })
 }
 
 /// Follow one process identity and its parent chain across the selected window.
@@ -331,7 +329,8 @@ pub fn trace(
     let mut limitations = vec![
         "Parent links use the ppid recorded in /proc and stored history frames. PID reuse can \
          confuse parent links; when several identities share the parent PID, the newest one \
-         starting no later than the child is selected."
+         starting no later than the child is selected, and identities starting after the child \
+         are treated as unobserved rather than guessed."
             .into(),
         "Deep attribution fields are optional and may be missing for other users' processes, \
          older history frames, or short-lived processes."
@@ -465,9 +464,11 @@ mod tests {
             ppid: Some(200),
             ..Default::default()
         };
+        // Equal start ticks keep both directions temporally plausible so the
+        // visited-identity guard is what stops the chain.
         let b = ProcFrame {
             pid: 200,
-            start_time_ticks: 20,
+            start_time_ticks: 10,
             name: "b".into(),
             ppid: Some(100),
             ..Default::default()

@@ -2,7 +2,7 @@
 
 ## What NetLens reads
 
-- `/proc/net/tcp`, `tcp6`, `udp`, `udp6`, `/proc/net/dev`
+- `/proc/<pid>/net/{tcp,tcp6,udp,udp6}` for each distinct network namespace that contains a visible process (equivalent coverage to `/proc/net/*` for the collector's own namespace), `/proc/<pid>/fd` socket inode links, `/proc/net/dev`
 - `/proc/<pid>` directory metadata (UID), `/proc/<pid>/comm`, `/proc/<pid>/stat` field 22 (start time) and `/proc/<pid>/fd/*` symlinks (to map socket inodes to PIDs)
 - Optional deep attribution reads when permissions allow: `/proc/<pid>/stat` parent PID, `/proc/<pid>/status` UID, `/etc/passwd` login names, `/proc/<pid>/exe` path and bounded executable fingerprint, `/proc/<pid>/ns/net` namespace link, and `/proc/<pid>/cgroup` for a container ID parsed from cgroup paths (Docker, Podman/libpod, containerd, CRI-O)
 - `/proc` process listing for PID names and existence checks

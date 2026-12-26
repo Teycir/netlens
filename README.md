@@ -347,13 +347,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.8.0  
-**Tests:** 125 passing (102 unit, 19 CLI integration, 4 schema conformance)  
+**Version:** v0.9.0  
+**Tests:** 128 passing (106 unit, 19 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
 Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, MCP protocol/tool handling, and log formatting/filtering.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.8.0 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.9.0 as a release candidate for local use and testing.
 
 ---
 
@@ -372,6 +372,24 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 ## 📜 Changelog
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.9.0 — 2026-12-26
+
+**Added**
+- Namespace-aware socket collection: proc-net tables are read once per network namespace via `/proc/<pid>/net/*` for every namespace containing a visible process, and socket-inode ownership is keyed by `(inode, netns)` so inodes cannot leak across namespaces. `coverage.netns_scanned` reports how many namespaces were read.
+- `baselines` rows gain `earlier_samples_in_window`, the sample count anomaly readiness is judged against.
+- `compare` rows gain `observations_incomplete` when either window had truncated endpoint observations.
+- Bounded-memory history: frames, recent frames, and events are read with chunked backward line iteration instead of loading whole JSONL files.
+- MCP `initialize` negotiates the protocol version against a supported list (`2024-11-05`, `2025-03-26`, `2025-06-18`).
+
+**Fixed**
+- `trace` no longer resolves a parent identity that started after the child; temporally implausible parents are reported as unobserved instead of guessed.
+- `network-graph` parent nodes no longer report their own PID as `ppid`, and edges referencing nodes removed by truncation are dropped.
+- Destination-based anomaly findings (`new_destination`, `port_anomaly`, `destination_churn`) drop to `low` confidence with an explicit truncation limitation when endpoint observations were capped, reducing false-positive risk.
+
+**Testing**
+- 128 tests passing: 106 unit, 19 CLI integration, 4 schema conformance.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.8.0 — 2026-12-26
 

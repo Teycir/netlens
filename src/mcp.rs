@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
+/// Protocol revisions this server is compatible with, newest first.
+const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Run the MCP stdio loop: one JSON-RPC message per input line, one response
 /// line per request. Notifications and blank lines produce no output.
@@ -105,10 +107,14 @@ fn error_response(id: Value, code: i64, message: impl Into<String>) -> Value {
 }
 
 fn initialize_result(params: &Value) -> Value {
-    let version = params
+    // Negotiate: echo the client's version when supported, otherwise answer
+    // with the newest revision we support.
+    let requested = params
         .get("protocolVersion")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty());
+    let version = requested
+        .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
         .unwrap_or(DEFAULT_PROTOCOL_VERSION);
     json!({
         "protocolVersion": version,
@@ -219,6 +225,16 @@ mod tests {
         assert_eq!(resp["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(resp["result"]["serverInfo"]["name"], "netlens");
         assert!(resp["result"]["capabilities"]["tools"].is_object());
+
+        // Unsupported requested versions negotiate down to a supported one.
+        let mut old_init = init.clone();
+        old_init["params"]["protocolVersion"] = json!("1999-01-01");
+        let resp = handle_message(&store, &old_init).expect("initialize response");
+        assert_eq!(resp["result"]["protocolVersion"], "2025-06-18");
+        let mut older_init = init.clone();
+        older_init["params"]["protocolVersion"] = json!("2024-11-05");
+        let resp = handle_message(&store, &older_init).expect("initialize response");
+        assert_eq!(resp["result"]["protocolVersion"], "2024-11-05");
 
         let ping = json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" });
         let pong = handle_message(&store, &ping).expect("ping response");

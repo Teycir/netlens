@@ -80,6 +80,61 @@ pub struct CollectorLock {
 /// Malformed lines are skipped. When `keep_oversize_newest` is true, the newest
 /// fresh record is retained even if it alone exceeds `max_bytes`; strict callers
 /// pass false so the file never exceeds the cap.
+/// Chunk size for backward reads. Bounds memory regardless of file size.
+const REV_READ_CHUNK: usize = 256 * 1024;
+
+/// Visit the lines of a file from newest to oldest without loading it whole.
+/// `visit` returns false to stop early. A missing file yields no lines; other
+/// I/O errors are returned. Lines that are not valid UTF-8 are skipped.
+fn for_each_line_rev(path: &Path, mut visit: impl FnMut(&str) -> bool) -> std::io::Result<()> {
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut pos = file.metadata()?.len();
+    // Bytes of the oldest line seen so far that may continue into older data.
+    let mut pending: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; REV_READ_CHUNK];
+    while pos > 0 {
+        let start = pos.saturating_sub(REV_READ_CHUNK as u64);
+        let len = (pos - start) as usize;
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut chunk[..len])?;
+        let mut combined = Vec::with_capacity(len + pending.len());
+        combined.extend_from_slice(&chunk[..len]);
+        combined.extend_from_slice(&pending);
+        pending.clear();
+        // Everything before the first '\n' may be the tail of a line that
+        // started in an older chunk; keep it for the next iteration.
+        let Some(nl) = combined.iter().position(|&b| b == b'\n') else {
+            pending = combined;
+            pos = start;
+            continue;
+        };
+        pending.extend_from_slice(&combined[..nl]);
+        for line in combined[nl + 1..].split(|&b| b == b'\n').rev() {
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(line) else {
+                continue;
+            };
+            if !visit(text) {
+                return Ok(());
+            }
+        }
+        pos = start;
+    }
+    // `pending` is the first line of the file.
+    if !pending.is_empty()
+        && let Ok(text) = std::str::from_utf8(&pending)
+    {
+        let _ = visit(text);
+    }
+    Ok(())
+}
+
 fn trim_jsonl<T: DeserializeOwned>(
     path: &Path,
     retention_s: u64,
@@ -367,29 +422,24 @@ impl Store {
     // ---- reads (any command; never writes) ----
 
     /// Frames with `ts_ms >= since_ms`, oldest first, capped at
-    /// `MAX_HISTORY_FRAMES_READ` (newest kept). I/O errors are returned;
-    /// malformed lines are skipped so one damaged record cannot block recovery.
+    /// `MAX_HISTORY_FRAMES_READ` (newest kept). Reads the file backwards in
+    /// chunks so memory stays bounded regardless of history size. I/O errors
+    /// are returned; malformed lines are skipped so one damaged record cannot
+    /// block recovery.
     pub fn try_read_frames(&self, since_ms: i64) -> std::io::Result<Vec<Frame>> {
-        let content = match fs::read_to_string(self.history_path()) {
-            Ok(c) => c,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
         let mut frames: Vec<Frame> = Vec::new();
-        for line in content.lines().rev() {
-            if line.is_empty() {
-                continue;
-            }
+        for_each_line_rev(&self.history_path(), |line| {
             if let Ok(f) = serde_json::from_str::<Frame>(line) {
                 if f.ts_ms < since_ms {
-                    break;
+                    return false;
                 }
                 frames.push(f);
                 if frames.len() >= MAX_HISTORY_FRAMES_READ {
-                    break;
+                    return false;
                 }
             }
-        }
+            true
+        })?;
         frames.reverse();
         Ok(frames)
     }
@@ -399,18 +449,16 @@ impl Store {
     }
 
     pub fn try_read_recent_frames(&self, n: usize) -> std::io::Result<Vec<Frame>> {
-        let content = match fs::read_to_string(self.history_path()) {
-            Ok(c) => c,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let mut frames: Vec<Frame> = content
-            .lines()
-            .rev()
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| serde_json::from_str::<Frame>(l).ok())
-            .take(n)
-            .collect();
+        let mut frames: Vec<Frame> = Vec::new();
+        for_each_line_rev(&self.history_path(), |line| {
+            if let Ok(f) = serde_json::from_str::<Frame>(line) {
+                frames.push(f);
+                if frames.len() >= n {
+                    return false;
+                }
+            }
+            true
+        })?;
         frames.reverse();
         Ok(frames)
     }
@@ -421,18 +469,16 @@ impl Store {
 
     /// Events with `ts_ms >= since_ms`, oldest first (caller sorts/filters).
     pub fn try_read_events(&self, since_ms: i64) -> std::io::Result<Vec<Event>> {
-        let content = match fs::read_to_string(self.events_path()) {
-            Ok(c) => c,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let mut events: Vec<Event> = content
-            .lines()
-            .rev()
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| serde_json::from_str::<Event>(l).ok())
-            .take_while(|e| e.ts_ms >= since_ms)
-            .collect();
+        let mut events: Vec<Event> = Vec::new();
+        for_each_line_rev(&self.events_path(), |line| {
+            if let Ok(e) = serde_json::from_str::<Event>(line) {
+                if e.ts_ms < since_ms {
+                    return false;
+                }
+                events.push(e);
+            }
+            true
+        })?;
         events.reverse();
         Ok(events)
     }
@@ -602,6 +648,55 @@ pub fn heartbeat_fresh(hb: &Heartbeat, now_ms: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reverse_line_reader_handles_chunks_boundaries_and_garbage() {
+        let dir = tmpdir("revlines");
+        let path = dir.join("lines.jsonl");
+        // Lines longer than one chunk exercise the pending-line path; include
+        // a missing trailing newline, empty lines, and a malformed record.
+        let long = "x".repeat(REV_READ_CHUNK + 100);
+        let mut content = String::new();
+        for i in 0..40 {
+            content.push_str(&format!("{{\"n\":{i},\"pad\":\"{long}\"}}\n"));
+        }
+        content.push_str("not-json\n\n{\"n\":99}"); // no trailing newline
+        fs::write(&path, &content).unwrap();
+
+        let mut seen: Vec<String> = Vec::new();
+        for_each_line_rev(&path, |l| {
+            seen.push(l.to_string());
+            true
+        })
+        .unwrap();
+        // Newest first: last line first, first line last.
+        assert_eq!(seen.first().map(String::as_str), Some("{\"n\":99}"));
+        assert!(seen.iter().any(|l| l.contains("\"n\":0,")));
+        assert!(seen.iter().any(|l| l.contains("\"n\":39,")));
+        assert!(!seen.iter().any(|l| l.is_empty()));
+        // 40 json lines + "not-json" + the unterminated last line; the raw
+        // reader yields every line, JSON validity is the caller's concern.
+        assert_eq!(seen.len(), 42);
+
+        // Early stop: only the newest line is visited.
+        let mut count = 0usize;
+        for_each_line_rev(&path, |_| {
+            count += 1;
+            false
+        })
+        .unwrap();
+        assert_eq!(count, 1);
+
+        // Missing file is not an error.
+        let mut n = 0usize;
+        for_each_line_rev(&dir.join("absent"), |_| {
+            n += 1;
+            true
+        })
+        .unwrap();
+        assert_eq!(n, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn tmpdir(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("netlens-test-{name}-{}", std::process::id()));

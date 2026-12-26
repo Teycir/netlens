@@ -73,7 +73,7 @@ JSONL exports start with one `{"record":"export_meta",...}` line validated by
 - `monitor`: `{ running, pid, started_at, last_heartbeat, heartbeat_age_s, interval_ms, retention_s, history_samples, history_bytes, persistence_failures, last_persistence_error, last_persist_ok }` (`persistence_failures` counts failed writes, `last_persistence_error` is the latest error or null, `last_persist_ok` is the last tick whose data writes, including the heartbeat write, all succeeded or null)
 - `rates`: array of per-interface `{ name, rx_bytes_per_s, tx_bytes_per_s }` from the latest two samples
 - `totals`: `{ connections_total, established, connecting, ... }` for the latest sample
-- `coverage`, `permissions`: probe scope and whether other users' processes were readable
+- `coverage`, `permissions`: probe scope and whether other users' processes were readable (`coverage.netns_scanned` counts distinct network namespaces whose socket tables were read)
 - `self_usage`: NetLens' own RSS / CPU usage
 - `limits`: `{ max_query_window_s, default_query_window_s, default_limit, max_limit, max_history_bytes, max_remotes_per_process, max_history_frames_read, packet_payloads_collected: false }` (`max_history_bytes` is the cap of each file: `history.jsonl` and `events.jsonl`; collector CLI bounds are interval 250 ms-1 h, retention 1-86400 s, max bytes 1 KiB-1 GiB)
 - `privacy`: `{ packet_payloads_collected: false, stores_destination_addresses, export_redaction_available, network_configuration_changes: false, note }`
@@ -120,11 +120,14 @@ Filters: `--process <pid|name|pid@start_time_ticks>` (exact name case-insensitiv
 
 - `window_s`, `min_baseline_samples`, `samples_in_window`, `total_processes`,
   `processes[]`, `truncated`, `baseline_note`
-- `processes[]`: `{ pid, start_time_ticks, name, samples_in_window, baseline_ready, first_seen, last_seen, latest_sockets, peak_sockets, latest_activity, peak_activity, known_remote_endpoints, remote_endpoints_truncated, known_ports, active_hours_utc, active_days_utc }`
+- `processes[]`: `{ pid, start_time_ticks, name, samples_in_window, earlier_samples_in_window, baseline_ready, first_seen, last_seen, latest_sockets, peak_sockets, latest_activity, peak_activity, known_remote_endpoints, remote_endpoints_truncated, known_ports, active_hours_utc, active_days_utc }`
   (`known_remote_endpoints` is capped at 32 and sorted; `known_ports`,
   `active_hours_utc`, and `active_days_utc` are sorted; `baseline_ready` is
   true when `samples_in_window >= min_baseline_samples`. `active_days_utc`
-  holds UTC weekdays 0=Sunday..6=Saturday)
+  holds UTC weekdays 0=Sunday..6=Saturday. `earlier_samples_in_window`
+  excludes the newest frame and is the count anomaly readiness is judged
+  against: anomalies evaluate a process only when it has at least
+  `min_baseline_samples` earlier samples)
 
 ## `anomalies --json` → `data`
 
@@ -144,7 +147,10 @@ skipped and counted in `processes_below_baseline`.
 - `kind`: `new_destination` | `port_anomaly` | `connection_burst` |
   `new_listener` | `destination_churn`
 - `severity`: `info` | `notice` | `attention`; `confidence`: `high` | `medium` | `low`.
-  Severity and confidence are separate. Every finding is a deviation from the
+  Severity and confidence are separate. Destination-based findings
+  (`new_destination`, `port_anomaly`, `destination_churn`) drop to `low`
+  confidence and gain a truncation limitation when endpoint observations were
+  capped in the window. Every finding is a deviation from the
   local baseline, not proof of malicious activity.
 
 Thresholds (defaults shown; override with the flags above): `connection_burst`
@@ -183,12 +189,14 @@ B is `[since_b ago, now]`. `--since-a` must be greater than `--since-b`.
 - `total_changes`, `changes[]`, `truncated`, `note`
 - `changes[]`: `{ pid, start_time_ticks, name, status, new_destinations[],
   new_destinations_truncated, new_ports[], new_ports_truncated,
-  peak_sockets_a, peak_sockets_b, peak_sockets_delta,
+  observations_incomplete, peak_sockets_a, peak_sockets_b, peak_sockets_delta,
   peak_activity_a, peak_activity_b, peak_activity_delta,
   max_listening_a, max_listening_b, evidence[{label,value}] }`
 - `status`: `new` (only in B) | `gone` (only in A) | `changed`
 - Changed rows list destinations and ports seen in B but not A, up to 8 endpoints
-  and 16 ports; `peak_*_delta` is B minus A. Differences are local observations,
+  and 16 ports; `peak_*_delta` is B minus A. `observations_incomplete` is true
+  when either window had truncated endpoint observations for that identity, so
+  destination diffs may be unreliable. Differences are local observations,
   not proof of a cause or malicious activity.
 
 ## `network-graph --json` → `data`

@@ -20,6 +20,9 @@ pub struct ProcessChange {
     pub new_destinations_truncated: bool,
     pub new_ports: Vec<u16>,
     pub new_ports_truncated: bool,
+    /// True when either window had truncated remote-endpoint observations
+    /// for this identity; destination diffs may be unreliable.
+    pub observations_incomplete: bool,
     pub peak_sockets_a: u32,
     pub peak_sockets_b: u32,
     pub peak_sockets_delta: i64,
@@ -56,6 +59,7 @@ struct WinProc {
     max_listening: u32,
     remotes: BTreeSet<String>,
     ports: BTreeSet<u16>,
+    remotes_truncated: bool,
 }
 
 fn window_stats<'a>(
@@ -73,11 +77,13 @@ fn window_stats<'a>(
                 max_listening: 0,
                 remotes: BTreeSet::new(),
                 ports: BTreeSet::new(),
+                remotes_truncated: false,
             });
             acc.name = p.name.clone();
             acc.peak_sockets = acc.peak_sockets.max(p.sockets);
             acc.peak_activity = acc.peak_activity.max(p.activity);
             acc.max_listening = acc.max_listening.max(p.listening);
+            acc.remotes_truncated |= p.remotes_truncated != 0;
             for endpoint in endpoints_of(p) {
                 if let Some(port) = remote_port(endpoint) {
                     acc.ports.insert(port);
@@ -212,6 +218,8 @@ pub fn compare(
             new_destinations_truncated,
             new_ports,
             new_ports_truncated,
+            observations_incomplete: a_proc.is_some_and(|p| p.remotes_truncated)
+                || b_proc.is_some_and(|p| p.remotes_truncated),
             peak_sockets_a,
             peak_sockets_b,
             peak_sockets_delta: i64::from(peak_sockets_b) - i64::from(peak_sockets_a),

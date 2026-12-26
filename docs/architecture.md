@@ -15,7 +15,7 @@ src/
   collect.rs           /proc collectors: interfaces, sockets+inodes, FD->PID attribution, live Snapshot
   events.rs            streaming Detector: repeated failures, traffic spikes, new process activity,
                        behaviour changes; every event carries evidence
-  store.rs             JSONL store in the state dir: append, bounded reads, trimming, heartbeat,
+  store.rs             JSONL store in the state dir: append, chunked backward reads, trimming, heartbeat,
                        monitor info
   monitor.rs           MonitorCore: one tick = collect -> detector -> append frame/events -> trim ->
                        heartbeat
@@ -134,13 +134,19 @@ selects one identity and values without a matching start time are not attributed
 The collector reads a PID's start time before scanning its fds and verifies it
 afterwards; a PID reused during the scan contributes no owners. These counts and caveats accompany every result.
 
-`/proc/net/*` and `/proc/<pid>/fd` only cover the current network namespace.
-Container/veth traffic in other namespaces is not attributed and may appear
-unattributed or be absent.
+Socket tables are read per network namespace: the fd scan records each
+visible PID's `/proc/<pid>/ns/net` inode, and the four proc-net tables are
+read once per distinct namespace through `/proc/<pid>/net/*` of a
+representative PID. Socket-inode ownership is keyed by
+`(inode, netns)`, so identical inode numbers in different namespaces cannot
+misattribute. Namespaces whose processes are all invisible (other users'
+processes when unprivileged) are not covered; `coverage.netns_scanned`
+reports how many namespaces were read.
 
-- **Network namespaces**: `/proc/net` and socket attribution are limited to the
-  namespace NetLens runs in; container/veth activity in other namespaces may be
-  absent or unattributed.
+- **Network namespaces**: socket tables are covered for every namespace that
+  contains at least one fd-visible process; namespaces populated only by
+  processes the collector cannot inspect remain unread, and their sockets
+  are absent rather than unattributed.
 
 ## Logging
 
