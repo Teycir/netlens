@@ -208,6 +208,64 @@ pub fn tools() -> Vec<Value> {
                 "limit": limit_property()
             }),
         ),
+        {
+            let mut t = tool(
+                "netlens_explain",
+                "NetLens explain",
+                "Plain-language evidence summary for one process selector, derived from investigation findings, baseline facts, events, limits, and suggested checks. Never claims a confirmed cause.",
+                json!({
+                    "process": process_property(),
+                    "since": since_property(),
+                    "min_samples": min_samples_property(),
+                    "limit": limit_property()
+                }),
+            );
+            t["inputSchema"]["required"] = json!(["process"]);
+            t
+        },
+        {
+            let mut t = tool(
+                "netlens_trace",
+                "NetLens trace",
+                "Follow one process identity and its parent chain across stored history frames. Returns chain nodes, parent edges, observed gaps, limits, and evidence.",
+                json!({
+                    "process": process_property(),
+                    "since": since_property(),
+                    "depth": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 16,
+                        "description": "Maximum parent links to follow. Default 8."
+                    }
+                }),
+            );
+            t["inputSchema"]["required"] = json!(["process"]);
+            t
+        },
+        tool(
+            "netlens_report",
+            "NetLens incident report",
+            "Incident report in JSON or Markdown from stored history, with optional process focus, findings, parent chain, limits, and suggested checks. Redaction is on by default. Unredacted output requires redact=false and confirm_unredacted=true.",
+            json!({
+                "since": since_property(),
+                "process": process_property(),
+                "format": {
+                    "type": "string",
+                    "enum": ["json", "markdown", "md"],
+                    "description": "Output format. Default json."
+                },
+                "redact": {
+                    "type": "boolean",
+                    "description": "Replace endpoints, URLs, and destination port values with redacted tokens. Default true. Best-effort, not guaranteed anonymity."
+                },
+                "confirm_unredacted": {
+                    "type": "boolean",
+                    "description": "Must be true to allow redact=false. Unredacted reports contain remote addresses, ports, PIDs, and process names."
+                },
+                "min_samples": min_samples_property(),
+                "limit": limit_property()
+            }),
+        ),
         tool(
             "netlens_export",
             "NetLens export",

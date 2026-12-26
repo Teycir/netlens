@@ -123,6 +123,28 @@
           }
         }
       ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "explain" },
+            "data": { "$ref": "#/$defs/explainData" }
+          }
+        }
+      ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "trace" },
+            "data": { "$ref": "#/$defs/traceData" }
+          }
+        }
+      ]
     }
   ],
   "$defs": {
@@ -1024,6 +1046,184 @@
         "processes": {
           "type": "array",
           "items": { "$ref": "#/$defs/processHistoryRow" }
+        },
+        "truncated": { "type": "boolean" },
+        "limitations": { "type": "array", "items": { "type": "string" } },
+        "note": { "type": "string" }
+      }
+    },
+    "explainFinding": {
+      "type": "object",
+      "required": [
+        "source",
+        "kind",
+        "severity",
+        "confidence",
+        "observed_at",
+        "summary",
+        "evidence",
+        "limitations"
+      ],
+      "properties": {
+        "source": { "enum": ["anomaly", "event"] },
+        "kind": { "type": "string" },
+        "severity": { "enum": ["info", "notice", "attention"] },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "observed_at": { "$ref": "#/$defs/nullableString" },
+        "summary": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/evidenceItem" }
+        },
+        "limitations": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "explainData": {
+      "type": "object",
+      "required": [
+        "window_s",
+        "min_baseline_samples",
+        "process",
+        "samples_in_window",
+        "subject",
+        "recorded_identities",
+        "summary",
+        "facts",
+        "findings",
+        "findings_truncated",
+        "limitations",
+        "suggested_checks"
+      ],
+      "properties": {
+        "window_s": { "type": "integer" },
+        "min_baseline_samples": { "type": "integer" },
+        "process": { "type": "string" },
+        "samples_in_window": { "type": "integer" },
+        "subject": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/subject" }
+          ]
+        },
+        "recorded_identities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/subject" }
+        },
+        "summary": { "type": "string" },
+        "facts": { "type": "array", "items": { "type": "string" } },
+        "findings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/explainFinding" }
+        },
+        "findings_truncated": { "type": "boolean" },
+        "limitations": { "type": "array", "items": { "type": "string" } },
+        "suggested_checks": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "traceNode": {
+      "type": "object",
+      "required": [
+        "pid",
+        "start_time_ticks",
+        "name",
+        "relation",
+        "observed_in_window",
+        "samples_in_window",
+        "first_seen",
+        "last_seen",
+        "peak_sockets",
+        "peak_activity",
+        "max_listening",
+        "destinations",
+        "destinations_truncated",
+        "ppid",
+        "uid",
+        "user",
+        "exe",
+        "exe_hash",
+        "net_ns"
+      ],
+      "properties": {
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "$ref": "#/$defs/nullableInteger" },
+        "name": { "type": "string" },
+        "relation": { "enum": ["subject", "parent", "ancestor"] },
+        "observed_in_window": { "type": "boolean" },
+        "samples_in_window": { "type": "integer" },
+        "first_seen": { "$ref": "#/$defs/nullableString" },
+        "last_seen": { "$ref": "#/$defs/nullableString" },
+        "peak_sockets": { "type": "integer" },
+        "peak_activity": { "type": "integer" },
+        "max_listening": { "type": "integer" },
+        "destinations": { "type": "array", "items": { "type": "string" } },
+        "destinations_truncated": { "type": "boolean" },
+        "ppid": { "$ref": "#/$defs/nullableInteger" },
+        "uid": { "$ref": "#/$defs/nullableInteger" },
+        "user": { "$ref": "#/$defs/nullableString" },
+        "exe": { "$ref": "#/$defs/nullableString" },
+        "exe_hash": { "$ref": "#/$defs/nullableString" },
+        "net_ns": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "traceEdge": {
+      "type": "object",
+      "required": [
+        "child_pid",
+        "child_start_time_ticks",
+        "parent_pid",
+        "parent_start_time_ticks",
+        "relation",
+        "evidence"
+      ],
+      "properties": {
+        "child_pid": { "type": "integer" },
+        "child_start_time_ticks": { "$ref": "#/$defs/nullableInteger" },
+        "parent_pid": { "type": "integer" },
+        "parent_start_time_ticks": { "$ref": "#/$defs/nullableInteger" },
+        "relation": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/evidenceItem" }
+        }
+      }
+    },
+    "traceData": {
+      "type": "object",
+      "required": [
+        "window_s",
+        "samples_in_window",
+        "process",
+        "max_depth",
+        "subject",
+        "recorded_identities",
+        "chain",
+        "edges",
+        "truncated",
+        "limitations",
+        "note"
+      ],
+      "properties": {
+        "window_s": { "type": "integer" },
+        "samples_in_window": { "type": "integer" },
+        "process": { "type": "string" },
+        "max_depth": { "type": "integer" },
+        "subject": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/subject" }
+          ]
+        },
+        "recorded_identities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/subject" }
+        },
+        "chain": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/traceNode" }
+        },
+        "edges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/traceEdge" }
         },
         "truncated": { "type": "boolean" },
         "limitations": { "type": "array", "items": { "type": "string" } },

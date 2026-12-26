@@ -3,6 +3,7 @@ use crate::graph;
 use crate::intel;
 use crate::model::*;
 use crate::query::{self, ConnectionFilter, EventFilter, SortBy};
+use crate::report;
 use crate::store::Store;
 use serde_json::{Value, json};
 
@@ -55,6 +56,17 @@ fn arg_min_samples(args: &Value) -> Result<u32, String> {
         1,
         intel::MAX_MIN_BASELINE_SAMPLES,
     )
+}
+
+fn arg_depth(args: &Value) -> Result<u32, String> {
+    let depth = arg_u32(
+        args,
+        "depth",
+        graph::DEFAULT_TRACE_DEPTH,
+        1,
+        graph::MAX_TRACE_DEPTH,
+    )?;
+    Ok(graph::effective_trace_depth(Some(depth)))
 }
 
 /// Execute one tool and return JSON text for the MCP content block.
@@ -227,6 +239,73 @@ pub fn call_tool(store: &Store, name: &str, args: &Value) -> Result<String, Stri
                 "limit": limit
             });
             to_text(&query::envelope("process_history", q, &loaded, &data))
+        }
+        "netlens_explain" => {
+            let process = arg_opt_string(args, "process")?
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "argument 'process' is required".to_string())?;
+            let since_s = arg_since(args, "10m")?;
+            let min_samples = arg_min_samples(args)?;
+            let limit = arg_limit(args)?;
+            let (loaded, data) = intel::explain(store, since_s, &process, min_samples, limit, now);
+            let q = json!({
+                "since_s": since_s,
+                "process": process,
+                "min_baseline_samples": min_samples,
+                "limit": limit
+            });
+            to_text(&query::envelope("explain", q, &loaded, &data))
+        }
+        "netlens_trace" => {
+            let process = arg_opt_string(args, "process")?
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "argument 'process' is required".to_string())?;
+            let since_s = arg_since(args, "10m")?;
+            let depth = arg_depth(args)?;
+            let (loaded, data) = graph::trace(store, since_s, &process, depth, now);
+            let q = json!({
+                "since_s": since_s,
+                "process": process,
+                "depth": depth
+            });
+            to_text(&query::envelope("trace", q, &loaded, &data))
+        }
+        "netlens_report" => {
+            let since_s = arg_since(args, "10m")?;
+            let process = arg_opt_string(args, "process")?;
+            let format = arg_string(args, "format", "json")?
+                .trim()
+                .to_ascii_lowercase();
+            if !matches!(format.as_str(), "json" | "markdown" | "md") {
+                return Err(format!(
+                    "invalid format '{format}': use json, markdown, or md"
+                ));
+            }
+            let redact = arg_bool(args, "redact", true)?;
+            let confirm_unredacted = arg_bool(args, "confirm_unredacted", false)?;
+            if !redact && !confirm_unredacted {
+                return Err(
+                    "unredacted report is blocked: set redact=false and confirm_unredacted=true, \
+                     or keep redact=true"
+                        .into(),
+                );
+            }
+            let min_samples = arg_min_samples(args)?;
+            let limit = arg_limit(args)?;
+            let (_, bundle) = report::build_report(
+                store,
+                since_s,
+                process.as_deref(),
+                min_samples,
+                limit,
+                now,
+                redact,
+            );
+            if matches!(format.as_str(), "markdown" | "md") {
+                Ok(report::report_markdown(&bundle))
+            } else {
+                report::report_json(&bundle)
+            }
         }
         "netlens_export" => {
             let since_s = arg_since(args, "10m")?;

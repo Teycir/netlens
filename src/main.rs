@@ -12,6 +12,7 @@ use netlens::logging::{self, Level};
 use netlens::model::*;
 use netlens::monitor::{MonitorConfig, MonitorCore};
 use netlens::query::{self, ConnectionFilter, EventFilter, SortBy};
+use netlens::report;
 use netlens::store::{self, Store};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -158,6 +159,50 @@ enum Cmd {
         limit: Option<u32>,
         #[arg(long)]
         json: bool,
+    },
+    /// Plain-language evidence summary for one process identity
+    Explain {
+        #[arg(long)]
+        process: String,
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long, default_value_t = intel::DEFAULT_MIN_BASELINE_SAMPLES)]
+        min_samples: u32,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Follow a process identity and its parent chain across the selected window
+    Trace {
+        #[arg(long)]
+        process: String,
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long, default_value_t = graph::DEFAULT_TRACE_DEPTH)]
+        depth: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Incident report in JSON or Markdown (requires --yes unless --redact)
+    #[command(name = "report", visible_alias = "incident-report")]
+    Report {
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long, default_value = "json")]
+        format: String,
+        #[arg(long)]
+        redact: bool,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long, default_value_t = intel::DEFAULT_MIN_BASELINE_SAMPLES)]
+        min_samples: u32,
+        #[arg(long)]
+        limit: Option<u32>,
     },
     /// Export stored frames and events (requires --yes unless --redact)
     Export {
@@ -619,6 +664,87 @@ fn human_process_history(d: &graph::ProcessHistoryData) {
     println!("Note: {}", d.note);
 }
 
+fn human_explain(d: &intel::ExplainData) {
+    println!(
+        "Explanation for '{}' in window {}s ({} samples)",
+        d.process, d.window_s, d.samples_in_window
+    );
+    println!("{}", d.summary);
+    if !d.facts.is_empty() {
+        println!("Facts:");
+        for fact in &d.facts {
+            println!("  - {fact}");
+        }
+    }
+    if !d.findings.is_empty() {
+        println!("Findings:");
+        for finding in &d.findings {
+            println!(
+                "  [{} / {} confidence] {}: {}",
+                finding.source, finding.confidence, finding.kind, finding.summary
+            );
+            for item in &finding.evidence {
+                println!("      evidence: {}={}", item.label, item.value);
+            }
+        }
+        if d.findings_truncated {
+            println!("  ... findings truncated by limit");
+        }
+    } else {
+        println!("Findings: none matched.");
+    }
+    println!("Limitations:");
+    for limitation in &d.limitations {
+        println!("  - {limitation}");
+    }
+    println!("Suggested checks:");
+    for check in &d.suggested_checks {
+        println!("  - {check}");
+    }
+}
+
+fn human_trace(d: &graph::TraceData) {
+    println!(
+        "Trace of '{}' in window {}s ({} samples, max depth {})",
+        d.process, d.window_s, d.samples_in_window, d.max_depth
+    );
+    if d.subject.is_none() {
+        println!("Subject: none matched");
+    }
+    for node in &d.chain {
+        let start = node
+            .start_time_ticks
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "-".into());
+        println!(
+            "{}: {} (pid {}, start {}, observed={}, samples={})",
+            node.relation,
+            node.name,
+            node.pid,
+            start,
+            node.observed_in_window,
+            node.samples_in_window
+        );
+        if !node.destinations.is_empty() {
+            println!("    destinations: {}", node.destinations.join(", "));
+        }
+    }
+    for edge in &d.edges {
+        println!(
+            "edge {} -> {} [{}]",
+            edge.child_pid, edge.parent_pid, edge.relation
+        );
+    }
+    if d.truncated {
+        println!("... truncated at depth limit");
+    }
+    println!("Limitations:");
+    for limitation in &d.limitations {
+        println!("  - {limitation}");
+    }
+    println!("Note: {}", d.note);
+}
+
 fn human_diagnosis(d: &netlens::diagnose::Diagnosis) {
     println!("Diagnosis [{}] — {}", d.topic, d.summary);
     if let Some(s) = &d.subject {
@@ -673,6 +799,9 @@ fn command_name(cmd: &Cmd) -> &'static str {
         Cmd::Compare { .. } => "compare",
         Cmd::NetworkGraph { .. } => "network-graph",
         Cmd::ProcessHistory { .. } => "process-history",
+        Cmd::Explain { .. } => "explain",
+        Cmd::Trace { .. } => "trace",
+        Cmd::Report { .. } => "report",
         Cmd::Export { .. } => "export",
         Cmd::Diagnose { .. } => "diagnose",
         Cmd::Mcp => "mcp",
@@ -922,6 +1051,102 @@ fn run() -> Result<(), String> {
                     print_json(&query::envelope("process_history", q, &loaded, &data));
                 } else {
                     human_process_history(&data);
+                }
+            }
+            Cmd::Explain {
+                process,
+                since,
+                min_samples,
+                limit,
+                json,
+            } => {
+                let store = Store::new();
+                let since_s = since_or_exit(&since);
+                let min_samples = intel::effective_min_samples(Some(min_samples));
+                let limit = query::effective_limit(limit);
+                let now = now_ms();
+                let (loaded, data) =
+                    intel::explain(&store, since_s, &process, min_samples, limit, now);
+                if json {
+                    let q = serde_json::json!({"since_s": since_s, "process": process, "min_baseline_samples": min_samples, "limit": limit});
+                    print_json(&query::envelope("explain", q, &loaded, &data));
+                } else {
+                    human_explain(&data);
+                }
+            }
+            Cmd::Trace {
+                process,
+                since,
+                depth,
+                json,
+            } => {
+                let store = Store::new();
+                let since_s = since_or_exit(&since);
+                let depth = graph::effective_trace_depth(Some(depth));
+                let now = now_ms();
+                let (loaded, data) = graph::trace(&store, since_s, &process, depth, now);
+                if json {
+                    let q =
+                        serde_json::json!({"since_s": since_s, "process": process, "depth": depth});
+                    print_json(&query::envelope("trace", q, &loaded, &data));
+                } else {
+                    human_trace(&data);
+                }
+            }
+            Cmd::Report {
+                since,
+                process,
+                format,
+                redact,
+                out,
+                yes,
+                min_samples,
+                limit,
+            } => {
+                if !redact && !yes {
+                    return Err(
+                        "report includes destination addresses; re-run with --redact to redact \
+                         endpoints, or with --yes to confirm an unredacted report"
+                            .into(),
+                    );
+                }
+                let format = format.trim().to_ascii_lowercase();
+                if !matches!(format.as_str(), "json" | "markdown" | "md") {
+                    return Err(format!(
+                        "invalid --format '{format}': use json, markdown, or md"
+                    ));
+                }
+                let store = Store::new();
+                let since_s = since_or_exit(&since);
+                let min_samples = intel::effective_min_samples(Some(min_samples));
+                let limit = query::effective_limit(limit);
+                let now = now_ms();
+                let (_, bundle) = report::build_report(
+                    &store,
+                    since_s,
+                    process.as_deref(),
+                    min_samples,
+                    limit,
+                    now,
+                    redact,
+                );
+                let body = if matches!(format.as_str(), "markdown" | "md") {
+                    report::report_markdown(&bundle)
+                } else {
+                    report::report_json(&bundle)? + "\n"
+                };
+                match out {
+                    Some(path) => {
+                        store::write_private_file(&path, body.as_bytes())
+                            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+                        eprintln!(
+                            "wrote {} ({} findings, redacted={})",
+                            path.display(),
+                            bundle.findings.len(),
+                            bundle.redact_destinations
+                        );
+                    }
+                    None => print!("{body}"),
                 }
             }
             Cmd::Export {

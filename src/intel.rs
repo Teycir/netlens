@@ -11,6 +11,7 @@
 mod anomaly;
 mod baseline;
 mod compare;
+mod explain;
 mod investigate;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ mod tests;
 pub use anomaly::{AnomaliesData, Anomaly, anomalies};
 pub use baseline::{BaselineData, ProcessBaseline, baselines};
 pub use compare::{CompareData, ProcessChange, compare};
+pub use explain::{ExplainData, ExplainFinding, explain};
 pub use investigate::{InvestigateData, ProcessSubject, investigate};
 
 /// Default number of earlier samples required before anomaly checks run.

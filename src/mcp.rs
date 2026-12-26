@@ -240,6 +240,9 @@ mod tests {
             "netlens_compare",
             "netlens_network_graph",
             "netlens_process_history",
+            "netlens_explain",
+            "netlens_trace",
+            "netlens_report",
             "netlens_export",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
@@ -354,6 +357,55 @@ mod tests {
         let envelope: Value = serde_json::from_str(text).unwrap();
         assert_eq!(envelope["command"], "process_history");
         assert!(envelope["data"]["processes"].is_array());
+
+        let explain = call(
+            12,
+            "netlens_explain",
+            json!({ "process": "no-such-netlens-process", "since": "60s" }),
+        );
+        assert_eq!(explain["result"]["isError"], false);
+        let text = explain["result"]["content"][0]["text"].as_str().unwrap();
+        let envelope: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(envelope["command"], "explain");
+        assert!(envelope["data"]["summary"].is_string());
+
+        let trace = call(
+            13,
+            "netlens_trace",
+            json!({ "process": "no-such-netlens-process", "since": "60s" }),
+        );
+        assert_eq!(trace["result"]["isError"], false);
+        let text = trace["result"]["content"][0]["text"].as_str().unwrap();
+        let envelope: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(envelope["command"], "trace");
+        assert!(envelope["data"]["chain"].is_array());
+
+        let report = call(14, "netlens_report", json!({ "since": "60s" }));
+        assert_eq!(report["result"]["isError"], false);
+        let text = report["result"]["content"][0]["text"].as_str().unwrap();
+        let bundle: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(bundle["schema_version"], "netlens.report.v1");
+        assert_eq!(bundle["redact_destinations"], true);
+
+        let report_md = call(
+            15,
+            "netlens_report",
+            json!({ "since": "60s", "format": "markdown" }),
+        );
+        assert_eq!(report_md["result"]["isError"], false);
+        let text = report_md["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("# NetLens incident report"));
+
+        let blocked_report = call(
+            16,
+            "netlens_report",
+            json!({ "since": "60s", "redact": false }),
+        );
+        assert_eq!(blocked_report["result"]["isError"], true);
+        let msg = blocked_report["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(msg.contains("confirm_unredacted"), "{msg}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

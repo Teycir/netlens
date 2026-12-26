@@ -9,8 +9,9 @@ Queries never create or modify the state directory.
 
 - Query envelope and per-command `data`: [`schema/netlens.query.v1.schema.json`](schema/netlens.query.v1.schema.json)
 - Export bundle (and JSONL frame/event shapes): [`schema/netlens.export.v1.schema.json`](schema/netlens.export.v1.schema.json)
+- Incident report bundle: [`schema/netlens.report.v1.schema.json`](schema/netlens.report.v1.schema.json)
 
-Both use JSON Schema draft 2020-12. Tests validate live CLI output against them,
+All use JSON Schema draft 2020-12. Tests validate live CLI output against them,
 including the `export_meta` JSONL record and the `frame` / `event` record
 discriminators. State-file read errors appear as `data_source.caveats`.
 
@@ -220,6 +221,45 @@ CLI aliases: `process-history`, `process_history`. Same args as
 - Destinations cap at 32; identity changes cap at 32; old history frames without
   deep fields still load and show nulls.
 
+## `explain --process <id> --json` → `data`
+
+CLI args: `--process` (required selector: name, numeric PID, or
+`pid@start_time_ticks`), `--since` (default 10m), `--min-samples` (default
+`DEFAULT_MIN_BASELINE_SAMPLES`), `--limit`.
+
+Plain-language evidence summary for one process identity, derived from the
+`investigate` result. It reports observations, never a confirmed cause.
+
+- `window_s`, `min_baseline_samples`, `process`, `samples_in_window`
+- `subject`: `{ pid, start_time_ticks, name }` or null; `recorded_identities[]`
+  lists every identity the selector matched
+- `summary`: one-paragraph plain-language summary
+- `facts[]`: short factual statements (identity, baseline readiness, peaks)
+- `findings[]`: `{ source: anomaly|event, kind, severity, confidence,
+  observed_at, summary, evidence[{label,value}], limitations[] }`
+- `findings_truncated`, `limitations[]`, `suggested_checks[]`
+
+## `trace --process <id> --json` → `data`
+
+CLI args: `--process` (required), `--since` (default 10m), `--depth`
+(default 8, clamped to `MAX_TRACE_DEPTH`).
+
+Follows one process identity and its parent chain across stored history frames.
+
+- `window_s`, `samples_in_window`, `process`, `max_depth`
+- `subject`: `{ pid, start_time_ticks, name }` or null; `recorded_identities[]`
+- `chain[]`: `{ pid, start_time_ticks, name, relation, observed_in_window,
+  samples_in_window, first_seen, last_seen, peak_sockets, peak_activity,
+  max_listening, destinations[], destinations_truncated, ppid, uid, user, exe,
+  exe_hash, net_ns }` — `relation` is `subject`, `parent`, or `ancestor`;
+  unobserved ancestors appear with `observed_in_window: false`
+- `edges[]`: `{ child_pid, child_start_time_ticks, parent_pid,
+  parent_start_time_ticks, relation: has_parent, evidence[] }`
+- `truncated`, `limitations[]`, `note`
+
+Parent links use recorded `ppid` values; PID reuse can confuse them, and the
+chain follows parents only — no children, causation, or remote-side state.
+
 ## `diagnose --json` → `data`
 
 - `topic`: `connectivity` | `slow` | `bandwidth`
@@ -249,3 +289,23 @@ a guarantee of destination anonymity.
   `{"record":"frame",...}` or `{"record":"event",...}` per line
 - `--out PATH` writes the file instead of stdout; `--since` defaults to 15m;
   at most 5000 frames and 2000 events.
+
+## `report`
+
+Incident report in JSON or Markdown, `schema_version: "netlens.report.v1"`
+(validated by `schema/netlens.report.v1.schema.json`). Not an envelope: the
+bundle is the top-level object.
+
+- `--since` (default 10m), `--process` (optional focus), `--format json|markdown|md`
+  (default `json`), `--min-samples`, `--limit`
+- `--out PATH` writes the file instead of stdout (owner-only permissions)
+- Unredacted output contains destination addresses: it requires `--yes`,
+  otherwise exit `2`. `--redact` maps endpoints to `redacted:<class>` using the
+  same best-effort rules as `export`.
+- Bundle fields: `generated_at`, `window_s`, `process`, `redact_destinations`,
+  `data_source`, `units`, `attribution`, `summary`, `subject`, `facts[]`,
+  `findings[]` (`explain` findings: anomaly/event source, severity,
+  confidence, evidence, limitations), `findings_truncated`, `trace` (a
+  `trace`-shaped object when `--process` is given, else null), `limitations[]`,
+  `suggested_checks[]`.
+- Without `--process`, findings are built from window anomalies and events.

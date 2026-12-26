@@ -29,6 +29,7 @@ pub mod mcp;
 pub mod model;
 pub mod monitor;
 pub mod query;
+pub mod report;
 pub mod selector;
 pub mod store;
 pub mod tui;

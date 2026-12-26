@@ -1,0 +1,258 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NetLens incident report (netlens.report.v1)",
+  "description": "Incident report bundle printed or written by the report command. Markdown output renders the same fields.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "generated_at",
+    "window_s",
+    "process",
+    "redact_destinations",
+    "data_source",
+    "units",
+    "attribution",
+    "summary",
+    "subject",
+    "facts",
+    "findings",
+    "findings_truncated",
+    "trace",
+    "limitations",
+    "suggested_checks"
+  ],
+  "properties": {
+    "schema_version": { "const": "netlens.report.v1" },
+    "generated_at": { "type": "string" },
+    "window_s": { "type": "integer" },
+    "process": { "$ref": "#/$defs/nullableString" },
+    "redact_destinations": { "type": "boolean" },
+    "data_source": { "$ref": "#/$defs/dataSource" },
+    "units": { "$ref": "#/$defs/units" },
+    "attribution": { "$ref": "#/$defs/attributionSummary" },
+    "summary": { "type": "string" },
+    "subject": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/subject" }
+      ]
+    },
+    "facts": { "type": "array", "items": { "type": "string" } },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/explainFinding" }
+    },
+    "findings_truncated": { "type": "boolean" },
+    "trace": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/traceData" }
+      ]
+    },
+    "limitations": { "type": "array", "items": { "type": "string" } },
+    "suggested_checks": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "nullableString": { "type": ["string", "null"] },
+    "nullableInteger": { "type": ["integer", "null"] },
+    "dataSource": {
+      "type": "object",
+      "required": [
+        "kind",
+        "history_window_s",
+        "oldest_sample",
+        "newest_sample",
+        "monitor_running",
+        "caveats"
+      ],
+      "properties": {
+        "kind": { "type": "string" },
+        "history_window_s": { "type": "integer" },
+        "oldest_sample": { "$ref": "#/$defs/nullableString" },
+        "newest_sample": { "$ref": "#/$defs/nullableString" },
+        "monitor_running": { "type": "boolean" },
+        "caveats": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "units": {
+      "type": "object",
+      "required": ["rates", "durations", "timestamps", "activity"],
+      "properties": {
+        "rates": { "type": "string" },
+        "durations": { "type": "string" },
+        "timestamps": { "type": "string" },
+        "activity": { "type": "string" }
+      }
+    },
+    "attributionSummary": {
+      "type": "object",
+      "required": [
+        "level",
+        "sockets_attributed",
+        "sockets_unattributed",
+        "sockets_ambiguous",
+        "caveats"
+      ],
+      "properties": {
+        "level": { "enum": ["full", "partial", "none", "unknown"] },
+        "sockets_attributed": { "type": "integer" },
+        "sockets_unattributed": { "type": "integer" },
+        "sockets_ambiguous": { "type": "integer" },
+        "caveats": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "required": ["pid", "start_time_ticks", "name"],
+      "properties": {
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "type": "integer" },
+        "name": { "type": "string" }
+      }
+    },
+    "evidenceItem": {
+      "type": "object",
+      "required": ["label", "value"],
+      "properties": {
+        "label": { "type": "string" },
+        "value": { "type": "string" }
+      }
+    },
+    "explainFinding": {
+      "type": "object",
+      "required": [
+        "source",
+        "kind",
+        "severity",
+        "confidence",
+        "observed_at",
+        "summary",
+        "evidence",
+        "limitations"
+      ],
+      "properties": {
+        "source": { "enum": ["anomaly", "event"] },
+        "kind": { "type": "string" },
+        "severity": { "enum": ["info", "notice", "attention"] },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "observed_at": { "$ref": "#/$defs/nullableString" },
+        "summary": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/evidenceItem" }
+        },
+        "limitations": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "traceNode": {
+      "type": "object",
+      "required": [
+        "pid",
+        "start_time_ticks",
+        "name",
+        "relation",
+        "observed_in_window",
+        "samples_in_window",
+        "first_seen",
+        "last_seen",
+        "peak_sockets",
+        "peak_activity",
+        "max_listening",
+        "destinations",
+        "destinations_truncated",
+        "ppid",
+        "uid",
+        "user",
+        "exe",
+        "exe_hash",
+        "net_ns"
+      ],
+      "properties": {
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "$ref": "#/$defs/nullableInteger" },
+        "name": { "type": "string" },
+        "relation": { "enum": ["subject", "parent", "ancestor"] },
+        "observed_in_window": { "type": "boolean" },
+        "samples_in_window": { "type": "integer" },
+        "first_seen": { "$ref": "#/$defs/nullableString" },
+        "last_seen": { "$ref": "#/$defs/nullableString" },
+        "peak_sockets": { "type": "integer" },
+        "peak_activity": { "type": "integer" },
+        "max_listening": { "type": "integer" },
+        "destinations": { "type": "array", "items": { "type": "string" } },
+        "destinations_truncated": { "type": "boolean" },
+        "ppid": { "$ref": "#/$defs/nullableInteger" },
+        "uid": { "$ref": "#/$defs/nullableInteger" },
+        "user": { "$ref": "#/$defs/nullableString" },
+        "exe": { "$ref": "#/$defs/nullableString" },
+        "exe_hash": { "$ref": "#/$defs/nullableString" },
+        "net_ns": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "traceEdge": {
+      "type": "object",
+      "required": [
+        "child_pid",
+        "child_start_time_ticks",
+        "parent_pid",
+        "parent_start_time_ticks",
+        "relation",
+        "evidence"
+      ],
+      "properties": {
+        "child_pid": { "type": "integer" },
+        "child_start_time_ticks": { "$ref": "#/$defs/nullableInteger" },
+        "parent_pid": { "type": "integer" },
+        "parent_start_time_ticks": { "$ref": "#/$defs/nullableInteger" },
+        "relation": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/evidenceItem" }
+        }
+      }
+    },
+    "traceData": {
+      "type": "object",
+      "required": [
+        "window_s",
+        "samples_in_window",
+        "process",
+        "max_depth",
+        "subject",
+        "recorded_identities",
+        "chain",
+        "edges",
+        "truncated",
+        "limitations",
+        "note"
+      ],
+      "properties": {
+        "window_s": { "type": "integer" },
+        "samples_in_window": { "type": "integer" },
+        "process": { "type": "string" },
+        "max_depth": { "type": "integer" },
+        "subject": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/subject" }
+          ]
+        },
+        "recorded_identities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/subject" }
+        },
+        "chain": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/traceNode" }
+        },
+        "edges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/traceEdge" }
+        },
+        "truncated": { "type": "boolean" },
+        "limitations": { "type": "array", "items": { "type": "string" } },
+        "note": { "type": "string" }
+      }
+    }
+  }
+}

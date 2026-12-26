@@ -8,6 +8,11 @@
 
 mod history;
 mod network;
+mod trace;
 
 pub use history::{IdentityChange, ProcessHistoryData, ProcessHistoryRow, process_history};
 pub use network::{GraphData, GraphEdge, GraphNode, network_graph};
+pub use trace::{
+    DEFAULT_TRACE_DEPTH, MAX_TRACE_DEPTH, TraceData, TraceEdge, TraceNode, TraceSubject,
+    effective_trace_depth, trace,
+};

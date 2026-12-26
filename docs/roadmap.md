@@ -39,11 +39,11 @@ not capture packets, change network configuration, or embed an LLM.
 
 ## Investigation exports and agent access (next)
 
-- [ ] `explain`: plain-language evidence summary for one process or finding.
-- [ ] `trace`: follow a process identity and its parent chain across the selected window.
+- [x] `explain`: plain-language evidence summary for one process or finding (v0.6.0).
+- [x] `trace`: follow a process identity and its parent chain across the selected window (v0.6.0).
 - [x] `investigate`: structured report with evidence, confidence, and limitations (basic process investigation in v0.3.0).
 - [x] MCP adapter over the read-only query layer (`netlens mcp`, see [`mcp.md`](mcp.md)). Keep the adapter thin; no model calls inside NetLens.
-- [ ] Incident report export in JSON and Markdown, with redaction support.
+- [x] Incident report export in JSON and Markdown, with redaction support (v0.6.0).
 
 ## Containers and namespaces
 

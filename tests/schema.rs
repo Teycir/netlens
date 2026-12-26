@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const QUERY_SCHEMA: &str = include_str!("../docs/schema/netlens.query.v1.schema.json");
 const EXPORT_SCHEMA: &str = include_str!("../docs/schema/netlens.export.v1.schema.json");
+const REPORT_SCHEMA: &str = include_str!("../docs/schema/netlens.report.v1.schema.json");
 
 fn type_ok(t: &str, v: &Value) -> bool {
     match t {
@@ -200,6 +201,8 @@ fn schemas_parse_and_validate_live_query_output() {
         vec!["compare", "--since-a", "2h", "--since-b", "1h", "--json"],
         vec!["network-graph", "--json"],
         vec!["process-history", "--json"],
+        vec!["explain", "--process", "__no_such_process__", "--json"],
+        vec!["trace", "--process", "__no_such_process__", "--json"],
     ] {
         let stdout = run(&state, &args);
         let v: Value = serde_json::from_str(&stdout).expect("query stdout JSON");
@@ -248,6 +251,42 @@ fn export_output_and_jsonl_records_match_schema() {
                 .unwrap_or_else(|e| panic!("{e}")),
             other => panic!("jsonl[{i}] unexpected record discriminator {other:?}"),
         }
+    }
+    let _ = m.kill();
+    let _ = m.wait();
+}
+
+#[test]
+fn report_output_matches_schema() {
+    let report = serde_json::from_str::<Value>(REPORT_SCHEMA).expect("report schema JSON");
+    assert_eq!(
+        report["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
+    assert_eq!(
+        report["properties"]["schema_version"]["const"],
+        "netlens.report.v1"
+    );
+
+    let tmp = TempDir::new("report");
+    let state = tmp.path();
+    let mut m = spawn_monitor(state);
+    sleep(Duration::from_millis(1600));
+
+    for args in [
+        vec!["report", "--since", "30s", "--redact"],
+        vec![
+            "report",
+            "--since",
+            "30s",
+            "--redact",
+            "--process",
+            "__no_such_process__",
+        ],
+    ] {
+        let stdout = run(state, &args);
+        let bundle: Value = serde_json::from_str(&stdout).expect("report JSON");
+        validate(&report, &bundle).unwrap_or_else(|e| panic!("{args:?}: {e}"));
     }
     let _ = m.kill();
     let _ = m.wait();

@@ -48,15 +48,20 @@ When `NETLENS_STATE_DIR` is omitted, NetLens uses `$XDG_STATE_HOME/netlens` or
 | `netlens_compare` | `compare --json` | `since_a` and `since_b` (required; `since_a` greater), `limit` |
 | `netlens_network_graph` | `network-graph --json` | `since`, `process`, `limit` |
 | `netlens_process_history` | `process-history --json` | `since`, `process`, `limit` |
+| `netlens_explain` | `explain --json` | `process` (required), `since`, `min_samples`, `limit` |
+| `netlens_trace` | `trace --json` | `process` (required), `since`, `depth` |
+| `netlens_report` | `report` | `since`, `process`, `format`, `redact`, `confirm_unredacted`, `min_samples`, `limit` |
 | `netlens_export` | `export --redact` | `since`, `format`, `redact`, `confirm_unredacted` |
 
 All tools are read-only. `process` accepts a name, numeric PID, or
 `pid@start_time_ticks`. `since` accepts `45s`, `10m`, `2h`, or `1d`; default is
 10m and the maximum is 24h. Limits clamp to 1..500.
 
-`netlens_export` returns text, not a file. Redaction is on by default. An
-unredacted export requires both `redact: false` and `confirm_unredacted: true`.
-Redaction is best-effort pattern matching, not a guarantee of anonymity.
+`netlens_export` and `netlens_report` return text, not a file. Redaction is on
+by default for both. An unredacted result requires `redact: false` and
+`confirm_unredacted: true`. `netlens_report` accepts `format: "json"` (default)
+or `"markdown"` and returns the `netlens.report.v1` bundle. Redaction is
+best-effort pattern matching, not a guarantee of anonymity.
 
 `monitor` and `tui` are not MCP tools because they write state. Start the
 collector yourself when you need history, then let agents query it.
@@ -86,7 +91,8 @@ request, `-32601` method not found, `-32602` invalid params).
 3. Call `netlens_processes` and `netlens_connections` to inspect the process and sockets.
 4. Call `netlens_investigate` with `process` to get identity, baseline, anomalies, related events, limitations, and suggested checks in one result. Use `netlens_baselines` or `netlens_diagnose` for deeper detail.
 5. Call `netlens_network_graph` and `netlens_process_history` to inspect parent, user, executable, namespace, endpoint, port, and identity-change relationships.
-6. Use `netlens_export` with redaction when a structured bundle is needed.
+6. Call `netlens_explain` for a plain-language evidence summary of one process, or `netlens_trace` to follow its parent chain across the window.
+7. Call `netlens_report` for a shareable incident report, or `netlens_export` with redaction when a raw structured bundle is needed.
 
 The principle stays the same: NetLens supplies evidence and limits. The agent
 interprets the evidence. Every finding is a deviation from local history, not

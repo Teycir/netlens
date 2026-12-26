@@ -3,8 +3,8 @@
 ```
 src/
   main.rs              clap CLI: status, processes, connections, events, baselines, anomalies,
-                       investigate, compare, network-graph, process-history, export, diagnose,
-                       mcp, monitor, tui
+                       investigate, compare, network-graph, process-history, explain, trace,
+                       report, export, diagnose, mcp, monitor, tui
   lib.rs               module wiring
   logging.rs           opt-in structured logger: levels, text/JSON, stderr or file, log_event!
   model.rs             shared types: Frame, Snapshot, Connection, IfaceSample, ProcSample, Event,
@@ -23,15 +23,18 @@ src/
                        export; re-exports redaction
   query/redaction.rs   best-effort endpoint/URL/frame/event redaction
   diagnose.rs          evidence-based observations + candidate explanations + limitations per topic
-  intel.rs             read-only intelligence facade; re-exports baseline/anomaly/investigate/compare
+  intel.rs             read-only intelligence facade; re-exports baseline/anomaly/investigate/compare/explain
   intel/baseline.rs    per-process baselines from stored frames
   intel/anomaly.rs     deviations from earlier samples for the same process identity
   intel/investigate.rs combined single-process report
   intel/compare.rs     differences between two adjacent windows
+  intel/explain.rs     plain-language evidence summary for one process identity
   intel/tests.rs       intelligence-layer unit tests
-  graph.rs             read-only graph facade; re-exports network/history views
+  graph.rs             read-only graph facade; re-exports network/history/trace views
   graph/network.rs     bounded relationship graph from stored frames
   graph/history.rs     per-process history, deep fields, and identity changes
+  graph/trace.rs       parent-chain trace across stored frames
+  report.rs            incident report bundle (JSON/Markdown) with best-effort redaction
   mcp.rs               MCP stdio server protocol, dispatch, and tests
   mcp/schema.rs        MCP tool definitions and JSON input schemas
   mcp/call.rs          MCP argument validation and dispatch into read-only layers
@@ -81,6 +84,14 @@ destination churn (3+ new destinations). Processes with fewer earlier samples
 than `--min-samples` are skipped. Findings carry evidence, qualitative
 confidence, severity, and limitations. See `docs/roadmap.md` for the staged plan
 for deeper attribution, graph views, investigations, and container awareness.
+
+`explain` condenses an `investigate` result into a plain-language summary with
+facts, findings, limitations, and suggested checks. `trace` follows recorded
+`ppid` links from a process identity up its parent chain across stored frames,
+marking ancestors that were not observed in the window. `report` assembles an
+incident bundle (`netlens.report.v1`) in JSON or Markdown from explain findings,
+an optional trace, window anomalies and events; redaction reuses the query
+redaction helpers and unredacted output requires explicit confirmation.
 
 ## Deep attribution and graph
 

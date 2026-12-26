@@ -92,6 +92,7 @@ NetLens does not guess. When a socket cannot be attributed to one process, it sa
 - ⚡ **Explainable events** — repeated connection failures, traffic spikes, new process activity, behaviour changes. Every event carries its evidence.
 - 📈 **Baselines and anomalies** — per-process known destinations, ports, active hours, socket peaks, and deviations such as new destinations, new ports, connection bursts, new listeners, and destination churn.
 - 🧩 **Investigation and comparison** — `investigate` combines identity, baseline, anomalies, events, limits, and suggested checks for one process. `compare` shows what changed between two adjacent windows.
+- 🗣️ **Explanations, traces, and reports** — `explain` gives a plain-language evidence summary for one process, `trace` follows its parent chain across the window, and `report` exports a shareable incident bundle in JSON or Markdown with redaction.
 - 🕸️ **Deep attribution and graph** — optional parent PID, UID/user, executable path and fingerprint, and network namespace. `network-graph` maps relationships; `process-history` lists first/last seen, destinations, listener counts, and identity changes.
 - 🩺 **Evidence-oriented diagnostics** — `diagnose` returns observations, candidate explanations, limitations, and suggested checks. It never claims a confirmed cause.
 - 🤖 **Agent-friendly JSON** — one envelope on every query, stable `schema_version`, and published JSON Schemas.
@@ -288,6 +289,7 @@ Published schemas (JSON Schema draft 2020-12):
 
 - [`docs/schema/netlens.query.v1.schema.json`](docs/schema/netlens.query.v1.schema.json)
 - [`docs/schema/netlens.export.v1.schema.json`](docs/schema/netlens.export.v1.schema.json)
+- [`docs/schema/netlens.report.v1.schema.json`](docs/schema/netlens.report.v1.schema.json)
 
 See [`docs/agent-interface.md`](docs/agent-interface.md) for every command shape, filter, exit code, and JSONL record rule. For MCP clients, run `netlens mcp`; see [`docs/mcp.md`](docs/mcp.md) for configuration, tool names, arguments, and safety rules.
 
@@ -345,13 +347,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.5.0  
-**Tests:** 116 passing (96 unit, 17 CLI integration, 3 schema conformance)  
+**Version:** v0.6.0  
+**Tests:** 121 passing (99 unit, 18 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
-Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, MCP protocol/tool handling, and log formatting/filtering.
+Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, explain/trace/report outputs and redaction gating, MCP protocol/tool handling, and log formatting/filtering.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.5.0 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.6.0 as a release candidate for local use and testing.
 
 ---
 
@@ -363,13 +365,30 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 - [`docs/logging.md`](docs/logging.md) — log levels, formats, flags, environment variables, and privacy.
 - [`docs/roadmap.md`](docs/roadmap.md) — staged feature plan: intelligence layer, graph, investigations, and containers.
 - [`docs/mcp.md`](docs/mcp.md) — MCP server setup, tool list, arguments, and agent flow.
-- [`docs/schema/`](docs/schema/) — JSON Schemas for `netlens.query.v1` and `netlens.export.v1`.
+- [`docs/schema/`](docs/schema/) — JSON Schemas for `netlens.query.v1`, `netlens.export.v1`, and `netlens.report.v1`.
 
 ---
 
 ## 📜 Changelog
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.6.0 — 2026-12-26
+
+**Added**
+- `netlens explain --process <id>`: plain-language evidence summary for one process identity — subject, facts, anomaly/event findings with evidence and confidence, limitations, and suggested checks. Never claims a confirmed cause.
+- `netlens trace --process <id>`: follows a process identity and its parent chain across stored history frames, with chain nodes, `has_parent` edges, observed gaps, depth limits, and PID-reuse caveats.
+- `netlens report` (alias `incident-report`): incident report in JSON (`netlens.report.v1`) or Markdown, with optional process focus, findings, parent chain, limitations, and suggested checks. Redaction is on by default; unredacted output requires `--yes` (CLI) or `redact=false` + `confirm_unredacted=true` (MCP). `--out` writes an owner-only file.
+- MCP tools `netlens_explain`, `netlens_trace`, and `netlens_report`.
+- JSON Schemas: `explain`/`trace` added to `netlens.query.v1`; new `netlens.report.v1` schema for report bundles.
+
+**Changed**
+- Package version is now 0.6.0.
+- `docs/roadmap.md` marks the investigation-exports items complete.
+
+**Testing**
+- Tests cover explain/trace/report CLI output, report redaction gating and `--out`, MCP tools, and schema conformance for all three published schemas.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.5.0 — 2026-12-26
 

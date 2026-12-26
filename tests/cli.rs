@@ -942,6 +942,152 @@ fn deep_attribution_graph_and_history_commands_report_evidence() {
 }
 
 #[test]
+fn explain_trace_and_report_commands_report_evidence() {
+    let tmp = TempDir::new("explain");
+    let state = tmp.path();
+    let store = Store::at(state);
+    let now = now_ms();
+    let parent = ProcFrame {
+        pid: 1,
+        start_time_ticks: 5,
+        name: "init".into(),
+        ppid: None,
+        ..Default::default()
+    };
+    let child = ProcFrame {
+        pid: 4242,
+        start_time_ticks: 77,
+        name: "python".into(),
+        sockets: 2,
+        established: 2,
+        activity: 4,
+        remotes: vec!["203.0.113.9:8443".into()],
+        ppid: Some(1),
+        uid: Some(1000),
+        user: Some("alice".into()),
+        exe: Some("/usr/bin/python3".into()),
+        ..Default::default()
+    };
+    let mut first = empty_frame(now - 5000);
+    first.procs = vec![parent.clone(), child.clone()];
+    let mut second = empty_frame(now);
+    second.procs = vec![parent, child];
+    store.append_frame(&first).unwrap();
+    store.append_frame(&second).unwrap();
+    drop(store);
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "explain",
+            "--process",
+            "4242@77",
+            "--since",
+            "60s",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let ex = json_of(&stdout);
+    assert_eq!(ex["command"], "explain");
+    assert_eq!(ex["data"]["process"], "4242@77");
+    assert!(!ex["data"]["summary"].as_str().unwrap().is_empty());
+    assert!(ex["data"]["facts"].is_array());
+    assert!(ex["data"]["limitations"].is_array());
+    assert!(ex["data"]["suggested_checks"].is_array());
+    assert_eq!(ex["data"]["subject"]["pid"], 4242);
+    assert_eq!(ex["data"]["subject"]["start_time_ticks"], 77);
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "trace",
+            "--process",
+            "4242@77",
+            "--since",
+            "60s",
+            "--depth",
+            "4",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let tr = json_of(&stdout);
+    assert_eq!(tr["command"], "trace");
+    assert_eq!(tr["data"]["max_depth"], 4);
+    assert_eq!(tr["data"]["subject"]["pid"], 4242);
+    let chain = tr["data"]["chain"].as_array().unwrap();
+    assert_eq!(chain.len(), 2, "{chain:?}");
+    assert_eq!(chain[0]["pid"], 4242);
+    assert_eq!(chain[0]["relation"], "subject");
+    assert_eq!(chain[1]["pid"], 1);
+    assert_eq!(chain[1]["name"], "init");
+    let edges = tr["data"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0]["relation"], "has_parent");
+    assert_eq!(edges[0]["child_pid"], 4242);
+    assert_eq!(edges[0]["parent_pid"], 1);
+    assert!(edges[0]["evidence"].as_array().unwrap().len() >= 2);
+
+    let (code, _, stderr) = run(state, &["report", "--since", "60s", "--process", "4242@77"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--yes"), "{stderr}");
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "report",
+            "--since",
+            "60s",
+            "--process",
+            "4242@77",
+            "--redact",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.contains("203.0.113.9"), "{stdout}");
+    let bundle = json_of(&stdout);
+    assert_eq!(bundle["schema_version"], "netlens.report.v1");
+    assert_eq!(bundle["redact_destinations"], true);
+    assert_eq!(bundle["process"], "4242@77");
+    assert!(!bundle["summary"].as_str().unwrap().is_empty());
+    assert!(bundle["trace"]["chain"].as_array().unwrap().len() == 2);
+
+    let (code, stdout, stderr) = run(
+        state,
+        &["report", "--since", "60s", "--process", "4242@77", "--yes"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let bundle = json_of(&stdout);
+    assert_eq!(bundle["redact_destinations"], false);
+    assert!(stdout.contains("203.0.113.9"), "{stdout}");
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "report", "--since", "60s", "--redact", "--format", "markdown",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("# NetLens incident report"), "{stdout}");
+
+    let out_path = state.join("incident-report.json");
+    let out_arg = out_path.to_str().unwrap();
+    let (code, _, stderr) = run(
+        state,
+        &["report", "--since", "60s", "--redact", "--out", out_arg],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let written: Value = serde_json::from_str(&fs::read_to_string(&out_path).unwrap()).unwrap();
+    assert_eq!(written["schema_version"], "netlens.report.v1");
+    assert!(
+        !fs::read_to_string(&out_path)
+            .unwrap()
+            .contains("203.0.113.9")
+    );
+}
+
+#[test]
 fn mcp_stdio_server_exposes_tools_and_returns_json() {
     let tmp = TempDir::new("mcp");
     let state = tmp.path().join("state-not-created");
