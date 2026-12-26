@@ -194,6 +194,8 @@ fn schemas_parse_and_validate_live_query_output() {
         vec!["events", "--json"],
         vec!["diagnose", "--topic", "connectivity", "--json"],
         vec!["diagnose", "--topic", "bandwidth", "--json"],
+        vec!["baselines", "--json"],
+        vec!["anomalies", "--json"],
     ] {
         let stdout = run(&state, &args);
         let v: Value = serde_json::from_str(&stdout).expect("query stdout JSON");
@@ -281,4 +283,39 @@ fn connection_and_event_defs_cover_ambiguous_and_system_cases() {
         "confidence": "low"
     });
     validate_def(&query, "event", &system_event, "system_event").unwrap();
+
+    let baseline_row = serde_json::json!({
+        "pid": 42,
+        "start_time_ticks": 500,
+        "name": "python",
+        "samples_in_window": 6,
+        "baseline_ready": true,
+        "first_seen": "2026-12-26T18:20:00Z",
+        "last_seen": "2026-12-26T18:25:00Z",
+        "latest_sockets": 2,
+        "peak_sockets": 3,
+        "latest_activity": 4,
+        "peak_activity": 6,
+        "known_remote_endpoints": ["10.0.0.5:443"],
+        "remote_endpoints_truncated": false,
+        "known_ports": [443],
+        "active_hours_utc": [18]
+    });
+    validate_def(&query, "baselineRow", &baseline_row, "baseline_row").unwrap();
+
+    let anomaly = serde_json::json!({
+        "kind": "new_destination",
+        "severity": "notice",
+        "confidence": "medium",
+        "pid": 42,
+        "start_time_ticks": 500,
+        "process": "python",
+        "title": "python contacted a new remote endpoint",
+        "explanation": "python connected to 203.0.113.9:443 in the latest sample.",
+        "evidence": [{ "label": "remote_endpoint", "value": "203.0.113.9:443" }],
+        "first_seen": "2026-12-26T18:20:00Z",
+        "last_seen": "2026-12-26T18:25:00Z",
+        "limitations": ["Not proof of malicious activity."]
+    });
+    validate_def(&query, "anomaly", &anomaly, "anomaly").unwrap();
 }

@@ -57,6 +57,28 @@
           }
         }
       ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "baselines" },
+            "data": { "$ref": "#/$defs/baselineData" }
+          }
+        }
+      ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "anomalies" },
+            "data": { "$ref": "#/$defs/anomaliesData" }
+          }
+        }
+      ]
     }
   ],
   "$defs": {
@@ -492,6 +514,141 @@
       "properties": {
         "label": { "type": "string" },
         "value": { "type": "string" }
+      }
+    },
+    "baselineRow": {
+      "type": "object",
+      "required": [
+        "pid",
+        "start_time_ticks",
+        "name",
+        "samples_in_window",
+        "baseline_ready",
+        "first_seen",
+        "last_seen",
+        "latest_sockets",
+        "peak_sockets",
+        "latest_activity",
+        "peak_activity",
+        "known_remote_endpoints",
+        "remote_endpoints_truncated",
+        "known_ports",
+        "active_hours_utc"
+      ],
+      "properties": {
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "type": "integer" },
+        "name": { "type": "string" },
+        "samples_in_window": { "type": "integer" },
+        "baseline_ready": { "type": "boolean" },
+        "first_seen": { "type": "string" },
+        "last_seen": { "type": "string" },
+        "latest_sockets": { "type": "integer" },
+        "peak_sockets": { "type": "integer" },
+        "latest_activity": { "type": "integer" },
+        "peak_activity": { "type": "integer" },
+        "known_remote_endpoints": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "remote_endpoints_truncated": { "type": "boolean" },
+        "known_ports": {
+          "type": "array",
+          "items": { "type": "integer" }
+        },
+        "active_hours_utc": {
+          "type": "array",
+          "items": { "type": "integer" }
+        }
+      }
+    },
+    "baselineData": {
+      "type": "object",
+      "required": [
+        "window_s",
+        "min_baseline_samples",
+        "samples_in_window",
+        "total_processes",
+        "processes",
+        "truncated",
+        "baseline_note"
+      ],
+      "properties": {
+        "window_s": { "type": "integer" },
+        "min_baseline_samples": { "type": "integer" },
+        "samples_in_window": { "type": "integer" },
+        "total_processes": { "type": "integer" },
+        "processes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/baselineRow" }
+        },
+        "truncated": { "type": "boolean" },
+        "baseline_note": { "type": "string" }
+      }
+    },
+    "anomaly": {
+      "type": "object",
+      "required": [
+        "kind",
+        "severity",
+        "confidence",
+        "pid",
+        "start_time_ticks",
+        "process",
+        "title",
+        "explanation",
+        "evidence",
+        "first_seen",
+        "last_seen",
+        "limitations"
+      ],
+      "properties": {
+        "kind": { "type": "string" },
+        "severity": { "enum": ["info", "notice", "attention"] },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "type": "integer" },
+        "process": { "type": "string" },
+        "title": { "type": "string" },
+        "explanation": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/evidenceItem" }
+        },
+        "first_seen": { "type": "string" },
+        "last_seen": { "type": "string" },
+        "limitations": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "anomaliesData": {
+      "type": "object",
+      "required": [
+        "window_s",
+        "min_baseline_samples",
+        "samples_in_window",
+        "evaluated_processes",
+        "processes_below_baseline",
+        "total_anomalies",
+        "anomalies",
+        "truncated",
+        "note"
+      ],
+      "properties": {
+        "window_s": { "type": "integer" },
+        "min_baseline_samples": { "type": "integer" },
+        "samples_in_window": { "type": "integer" },
+        "evaluated_processes": { "type": "integer" },
+        "processes_below_baseline": { "type": "integer" },
+        "total_anomalies": { "type": "integer" },
+        "anomalies": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/anomaly" }
+        },
+        "truncated": { "type": "boolean" },
+        "note": { "type": "string" }
       }
     },
     "diagnoseData": {

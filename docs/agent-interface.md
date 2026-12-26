@@ -14,6 +14,13 @@ Both use JSON Schema draft 2020-12. Tests validate live CLI output against them,
 including the `export_meta` JSONL record and the `frame` / `event` record
 discriminators. State-file read errors appear as `data_source.caveats`.
 
+## MCP server
+
+`netlens mcp` exposes every read-only command as an MCP tool over stdio, with
+JSON input schemas and the same envelopes described here. See
+[`mcp.md`](mcp.md) for configuration, tool names, and arguments. The MCP server
+never writes state and redacts exports by default.
+
 ## JSONL export records
 
 JSONL exports start with one `{"record":"export_meta",...}` line validated by
@@ -104,6 +111,40 @@ Event kinds: `repeated_connection_failure`, `traffic_spike`,
 `process_started_network_activity`, `connection_behavior_change`. Every event
 includes the evidence entries (`label`, `value`) that produced it and a plain
 language explanation. Severity levels are `info`, `notice`, `attention`.
+
+## `baselines --json` → `data`
+
+Filters: `--process <pid|name|pid@start_time_ticks>` (exact name case-insensitive),
+`--min-samples` (default 6, clamped 1..10000), `--limit` clamped to 500.
+
+- `window_s`, `min_baseline_samples`, `samples_in_window`, `total_processes`,
+  `processes[]`, `truncated`, `baseline_note`
+- `processes[]`: `{ pid, start_time_ticks, name, samples_in_window, baseline_ready, first_seen, last_seen, latest_sockets, peak_sockets, latest_activity, peak_activity, known_remote_endpoints, remote_endpoints_truncated, known_ports, active_hours_utc }`
+  (`known_remote_endpoints` is capped at 32 and sorted; `known_ports` and
+  `active_hours_utc` are sorted; `baseline_ready` is true when
+  `samples_in_window >= min_baseline_samples`)
+
+## `anomalies --json` → `data`
+
+Same filters and bounds as `baselines`. Anomalies compare the latest sample with
+earlier samples in the same window for the same `(pid, start_time_ticks)`
+identity. Processes without at least `min_baseline_samples` earlier samples are
+skipped and counted in `processes_below_baseline`.
+
+- `window_s`, `min_baseline_samples`, `samples_in_window`, `evaluated_processes`,
+  `processes_below_baseline`, `total_anomalies`, `anomalies[]`, `truncated`, `note`
+- `anomalies[]`: `{ kind, severity, confidence, pid, start_time_ticks, process, title, explanation, evidence[{label,value}], first_seen, last_seen, limitations[] }`
+- `kind`: `new_destination` | `port_anomaly` | `connection_burst` |
+  `new_listener` | `destination_churn`
+- `severity`: `info` | `notice` | `attention`; `confidence`: `high` | `medium` | `low`.
+  Severity and confidence are separate. Every finding is a deviation from the
+  local baseline, not proof of malicious activity.
+
+Thresholds: `connection_burst` requires at least 4 sockets, at least 2 above the
+baseline maximum, and at least 2x the baseline average. `destination_churn`
+requires at least 3 new destinations in the latest sample. Port anomalies are
+only reported when the baseline already observed destination ports for that
+process identity.
 
 ## `diagnose --json` → `data`
 

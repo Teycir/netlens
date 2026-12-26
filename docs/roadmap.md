@@ -1,0 +1,66 @@
+# NetLens feature plan
+
+NetLens stays a read-only, local evidence tool. It shows what Linux network
+activity happened, what supports that finding, and what to inspect next. It does
+not capture packets, change network configuration, or embed an LLM.
+
+## Principles
+
+- Keep the collector small, deterministic, and read-only except for its own state files.
+- Put historical analysis in a separate intelligence layer that reads stored frames.
+- Report deviations, not verdicts. An unusual connection is not proof of malicious activity.
+- Keep severity and confidence separate. Use qualitative confidence (`high`, `medium`, `low`) with evidence counts.
+- Every finding includes evidence and limitations.
+- Stay within `/proc` metadata. No payloads, no packet capture, no DNS capture, no TLS inspection.
+
+## v0.2 — Intelligence layer (first slice released in v0.2.0; investigate and compare next)
+
+- [x] Per-process baselines from history frames: known destinations, known ports, activity hours, socket and activity peaks.
+- [x] Baseline readiness flag when enough samples exist. Skip anomaly checks for processes below the threshold.
+- [x] Anomaly rules:
+  - [x] `new_destination`: endpoint in the latest sample not seen in earlier samples for the same process identity.
+  - [x] `port_anomaly`: destination port in the latest sample not seen in earlier samples.
+  - [x] `connection_burst`: latest socket count well above the baseline average and maximum.
+  - [x] `new_listener`: latest listening count above the baseline maximum.
+  - [x] `destination_churn`: at least 3 new destinations in the latest sample.
+- [x] Read-only commands: `baselines` and `anomalies`, with JSON envelopes and published schemas.
+- [x] MCP stdio server exposing all read-only commands as tools, with redacted export by default.
+- [ ] `investigate --process <id>`: combine identity, baseline, anomalies, events, and limits in one result.
+- [ ] `compare --since-a ... --since-b ...`: show what changed between two windows.
+- [ ] More baseline time buckets and configurable thresholds.
+
+## v0.3 — Deep attribution and graph
+
+- [ ] Collect parent PID, UID/user name, executable path, and network namespace from `/proc` (read-only).
+- [ ] `network_graph`: process, parent, executable, user, remote endpoint, port, and namespace relationships.
+- [ ] `process_history`: first seen, last seen, destinations, listeners, and identity changes.
+- [ ] Executable fingerprint (inode, device, optional hash when readable) to spot binary changes.
+- [ ] Keep new fields optional so older history files still load.
+
+## v0.4 — Investigation and agent access
+
+- [ ] `explain`: plain-language evidence summary for one process or finding.
+- [ ] `trace`: follow a process identity and its parent chain across the selected window.
+- [ ] `investigate`: structured report with evidence, confidence, and limitations.
+- [x] MCP adapter over the read-only query layer (`netlens mcp`, see [`mcp.md`](mcp.md)). Keep the adapter thin; no model calls inside NetLens.
+- [ ] Incident report export in JSON and Markdown, with redaction support.
+
+## v0.5 — Containers and namespaces
+
+- [ ] Detect network namespace membership from `/proc/<pid>/ns/net`.
+- [ ] Map container IDs from cgroups for Docker, Podman, and containerd when readable.
+- [ ] Report host-to-container attribution and namespace limits.
+- [ ] Keep container fields optional and bounded. Document that unprivileged users may not see all namespaces.
+
+## Later
+
+- [ ] OpenTelemetry or Prometheus export after the local JSON contracts are stable.
+- [ ] Fleet or multi-machine collection only after single-host performance and stability are measured.
+
+## Not planned
+
+- Full packet capture or payload collection.
+- Firewall, blocking, or traffic interception.
+- Generic port scanner.
+- Full SIEM or complex graphical dashboard.
+- Embedded LLM in the collector or daemon.

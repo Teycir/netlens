@@ -3,6 +3,7 @@
 
 use clap::{Parser, Subcommand};
 use netlens::diagnose::{Topic, diagnose};
+use netlens::intel;
 use netlens::model::*;
 use netlens::monitor::{MonitorConfig, MonitorCore};
 use netlens::query::{self, ConnectionFilter, EventFilter, SortBy};
@@ -70,6 +71,32 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Per-process connection baselines from stored history (read-only)
+    Baselines {
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long, default_value_t = intel::DEFAULT_MIN_BASELINE_SAMPLES)]
+        min_samples: u32,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Deviations from per-process baselines in stored history (read-only)
+    Anomalies {
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long, default_value_t = intel::DEFAULT_MIN_BASELINE_SAMPLES)]
+        min_samples: u32,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Export stored frames and events (requires --yes unless --redact)
     Export {
         #[arg(long, default_value = "10m")]
@@ -95,6 +122,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Run the MCP server over stdio for AI agents (read-only tools)
+    Mcp,
     /// Run the collector loop until terminated (writes bounded history/events)
     Monitor {
         #[arg(long, default_value_t = store::DEFAULT_INTERVAL_MS)]
@@ -269,6 +298,63 @@ fn human_events(d: &query::EventsData) {
     }
 }
 
+fn human_baselines(d: &intel::BaselineData) {
+    println!(
+        "Baselines in window {}s ({} samples, min {} samples, {} processes)",
+        d.window_s, d.samples_in_window, d.min_baseline_samples, d.total_processes
+    );
+    for p in &d.processes {
+        println!(
+            "{:<8} {:<20} samples {:>4} ready={:<5} socks {:>3}/{:>3} ports {:>3} endpoints {:>3}",
+            p.pid,
+            p.name,
+            p.samples_in_window,
+            p.baseline_ready,
+            p.latest_sockets,
+            p.peak_sockets,
+            p.known_ports.len(),
+            p.known_remote_endpoints.len()
+        );
+    }
+    if d.truncated {
+        println!(
+            "... truncated (showing {} of {})",
+            d.processes.len(),
+            d.total_processes
+        );
+    }
+    println!("Note: {}", d.baseline_note);
+}
+
+fn human_anomalies(d: &intel::AnomaliesData) {
+    println!(
+        "Anomalies in window {}s ({} samples, {} evaluated, {} below baseline, {} findings)",
+        d.window_s,
+        d.samples_in_window,
+        d.evaluated_processes,
+        d.processes_below_baseline,
+        d.total_anomalies
+    );
+    for a in &d.anomalies {
+        println!(
+            "[{}] {} pid={} {}: {}",
+            a.confidence, a.kind, a.pid, a.process, a.title
+        );
+        println!("    {}", a.explanation);
+        for e in &a.evidence {
+            println!("    evidence: {}={}", e.label, e.value);
+        }
+    }
+    if d.truncated {
+        println!(
+            "... truncated (showing {} of {})",
+            d.anomalies.len(),
+            d.total_anomalies
+        );
+    }
+    println!("Note: {}", d.note);
+}
+
 fn human_diagnosis(d: &netlens::diagnose::Diagnosis) {
     println!("Diagnosis [{}] — {}", d.topic, d.summary);
     if let Some(s) = &d.subject {
@@ -401,6 +487,48 @@ fn run() -> Result<(), String> {
                 human_events(&data);
             }
         }
+        Cmd::Baselines {
+            since,
+            process,
+            min_samples,
+            limit,
+            json,
+        } => {
+            let store = Store::new();
+            let since_s = since_or_exit(&since);
+            let min_samples = intel::effective_min_samples(Some(min_samples));
+            let limit = query::effective_limit(limit);
+            let now = now_ms();
+            let (loaded, data) =
+                intel::baselines(&store, since_s, process.as_deref(), min_samples, limit, now);
+            if json {
+                let q = serde_json::json!({"since_s": since_s, "process": process, "min_baseline_samples": min_samples, "limit": limit});
+                print_json(&query::envelope("baselines", q, &loaded, &data));
+            } else {
+                human_baselines(&data);
+            }
+        }
+        Cmd::Anomalies {
+            since,
+            process,
+            min_samples,
+            limit,
+            json,
+        } => {
+            let store = Store::new();
+            let since_s = since_or_exit(&since);
+            let min_samples = intel::effective_min_samples(Some(min_samples));
+            let limit = query::effective_limit(limit);
+            let now = now_ms();
+            let (loaded, data) =
+                intel::anomalies(&store, since_s, process.as_deref(), min_samples, limit, now);
+            if json {
+                let q = serde_json::json!({"since_s": since_s, "process": process, "min_baseline_samples": min_samples, "limit": limit});
+                print_json(&query::envelope("anomalies", q, &loaded, &data));
+            } else {
+                human_anomalies(&data);
+            }
+        }
         Cmd::Export {
             since,
             format,
@@ -460,6 +588,10 @@ fn run() -> Result<(), String> {
             } else {
                 human_diagnosis(&d);
             }
+        }
+        Cmd::Mcp => {
+            let store = Store::new();
+            netlens::mcp::run(&store).map_err(|e| format!("mcp error: {e}"))?;
         }
         Cmd::Monitor {
             interval_ms,

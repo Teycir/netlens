@@ -2,11 +2,12 @@
 //! read-only queries over a live `/proc` snapshot and exercises the collector
 //! loop through `monitor`.
 
-use netlens::model::{Event, Frame, Severity, iso_utc_from_ms, now_ms};
+use netlens::model::{Event, Frame, ProcFrame, Severity, iso_utc_from_ms, now_ms};
 use netlens::store::Store;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -597,4 +598,206 @@ fn read_only_queries_do_not_modify_existing_state() {
         assert_eq!(code, 0, "{args:?}: {stderr}");
     }
     assert_eq!(snapshot(), before, "read-only queries changed state files");
+}
+
+#[test]
+fn baselines_and_anomalies_commands_report_evidence() {
+    let tmp = TempDir::new("intel");
+    let state = tmp.path();
+    let store = Store::at(state);
+    let now = now_ms();
+    let base = ProcFrame {
+        pid: 4242,
+        start_time_ticks: 77,
+        name: "python".into(),
+        sockets: 1,
+        established: 1,
+        connecting: 0,
+        listening: 0,
+        activity: 2,
+        remotes: vec!["10.0.0.5:443".into()],
+        connecting_remotes: vec![],
+        remotes_truncated: 0,
+    };
+    for i in 0..6 {
+        let mut f = empty_frame(now - 12_000 + i * 1000);
+        f.procs = vec![base.clone()];
+        store.append_frame(&f).unwrap();
+    }
+    let changed = ProcFrame {
+        pid: 4242,
+        start_time_ticks: 77,
+        name: "python".into(),
+        sockets: 6,
+        established: 6,
+        connecting: 0,
+        listening: 2,
+        activity: 12,
+        remotes: vec![
+            "10.0.0.5:443".into(),
+            "203.0.113.10:8443".into(),
+            "198.51.100.20:443".into(),
+            "192.0.2.30:22".into(),
+        ],
+        connecting_remotes: vec![],
+        remotes_truncated: 0,
+    };
+    let mut latest = empty_frame(now);
+    latest.procs = vec![changed];
+    store.append_frame(&latest).unwrap();
+    drop(store);
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "baselines",
+            "--since",
+            "60s",
+            "--process",
+            "4242@77",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let b = json_of(&stdout);
+    assert_eq!(b["schema_version"], "netlens.query.v1");
+    assert_eq!(b["command"], "baselines");
+    assert_eq!(b["data"]["total_processes"], 1);
+    assert_eq!(b["data"]["processes"][0]["baseline_ready"], true);
+    let ports = b["data"]["processes"][0]["known_ports"].as_array().unwrap();
+    assert!(ports.contains(&serde_json::json!(443)));
+    assert!(ports.contains(&serde_json::json!(8443)));
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "anomalies",
+            "--since",
+            "60s",
+            "--process",
+            "python",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let a = json_of(&stdout);
+    assert_eq!(a["command"], "anomalies");
+    assert_eq!(a["data"]["evaluated_processes"], 1);
+    let list = a["data"]["anomalies"].as_array().unwrap();
+    let kinds: Vec<&str> = list.iter().map(|x| x["kind"].as_str().unwrap()).collect();
+    for kind in [
+        "new_destination",
+        "port_anomaly",
+        "connection_burst",
+        "new_listener",
+        "destination_churn",
+    ] {
+        assert!(kinds.contains(&kind), "missing {kind}: {kinds:?}");
+    }
+    for anomaly in list {
+        assert_eq!(anomaly["confidence"], "medium");
+        assert!(!anomaly["evidence"].as_array().unwrap().is_empty());
+        assert!(!anomaly["limitations"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn mcp_stdio_server_exposes_tools_and_returns_json() {
+    let tmp = TempDir::new("mcp");
+    let state = tmp.path().join("state-not-created");
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .env("NETLENS_STATE_DIR", &state)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn mcp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let send = |stdin: &mut std::process::ChildStdin, v: Value| {
+        writeln!(stdin, "{v}").unwrap();
+        stdin.flush().unwrap();
+    };
+    let read = |reader: &mut BufReader<std::process::ChildStdout>| -> Value {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("bad MCP line ({e}): {line}"))
+    };
+
+    send(
+        &mut stdin,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1" }
+            }
+        }),
+    );
+    let init = read(&mut reader);
+    assert_eq!(init["id"], 1);
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(init["result"]["serverInfo"]["name"], "netlens");
+
+    // Notification: no response line.
+    send(
+        &mut stdin,
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    );
+    send(
+        &mut stdin,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    );
+    let list = read(&mut reader);
+    assert_eq!(list["id"], 2);
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "netlens_status",
+        "netlens_processes",
+        "netlens_connections",
+        "netlens_events",
+        "netlens_diagnose",
+        "netlens_baselines",
+        "netlens_anomalies",
+        "netlens_export",
+    ] {
+        assert!(names.contains(&expected), "missing {expected}: {names:?}");
+    }
+
+    send(
+        &mut stdin,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "netlens_baselines",
+                "arguments": { "since": "60s" }
+            }
+        }),
+    );
+    let call = read(&mut reader);
+    assert_eq!(call["id"], 3);
+    assert_eq!(call["result"]["isError"], false);
+    let text = call["result"]["content"][0]["text"].as_str().unwrap();
+    let envelope: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(envelope["schema_version"], "netlens.query.v1");
+    assert_eq!(envelope["command"], "baselines");
+    assert!(
+        !state.exists(),
+        "MCP queries must not create the state directory"
+    );
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "mcp server exit status: {status}");
 }

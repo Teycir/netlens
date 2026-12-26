@@ -53,6 +53,7 @@ No packet capture. No payloads. No configuration changes. Just clear answers abo
 - [Privacy and Safety](#-privacy-and-safety)
 - [Testing and Status](#-testing-and-status)
 - [Documentation](#-documentation)
+- [Changelog](#-changelog)
 - [Contributing](#-contributing)
 - [License](#-license)
 
@@ -89,8 +90,10 @@ NetLens does not guess. When a socket cannot be attributed to one process, it sa
 - 🧭 **Attribution confidence** — `attributed`, `unattributed`, or `ambiguous`, with counts and caveats next to results.
 - 🕰️ **Bounded history** — optional collector writes compact frames to `history.jsonl` and events to `events.jsonl`.
 - ⚡ **Explainable events** — repeated connection failures, traffic spikes, new process activity, behaviour changes. Every event carries its evidence.
+- 📈 **Baselines and anomalies** — per-process known destinations, ports, active hours, socket peaks, and deviations such as new destinations, new ports, connection bursts, new listeners, and destination churn.
 - 🩺 **Evidence-oriented diagnostics** — `diagnose` returns observations, candidate explanations, limitations, and suggested checks. It never claims a confirmed cause.
 - 🤖 **Agent-friendly JSON** — one envelope on every query, stable `schema_version`, and published JSON Schemas.
+- 🔌 **MCP server** — `netlens mcp` exposes every read-only feature as an MCP tool over stdio for AI agents.
 - 🔒 **Privacy first** — no packet payloads, no packet capture, no firewall/routing/interface changes.
 - 💾 **Safe persistence** — single-writer lock, owner-only files, atomic writes, crash recovery, strict byte caps.
 
@@ -156,6 +159,9 @@ cargo test --all-targets     # unit + CLI integration + schema tests
 
 # Interactive TUI (collects while open; q to quit)
 ./target/release/netlens tui
+
+# MCP server over stdio for AI agents (read-only tools)
+./target/release/netlens mcp
 ```
 
 State directory resolution: `NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` > `$HOME/.local/state/netlens`. Files: `history.jsonl`, `events.jsonl`, `latest.json`, `monitor.json` (heartbeat).
@@ -170,7 +176,10 @@ State directory resolution: `NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` > `$
 | `processes` | no | Ranked by `activity` score, `traffic` (alias), `connections`, `pid`, or `name` |
 | `connections` | no | `--process`, `--state`, `--protocol` filters; `--limit` |
 | `events` | no | Derived from stored events or replayed from history frames |
+| `baselines` | no | Per-process connection baselines from stored history |
+| `anomalies` | no | Evidence-backed deviations from per-process baselines |
 | `export` | only when `--out` is given | JSON or JSONL bundle; bounded frames and events; `--redact` or `--yes` |
+| `mcp` | no | MCP server over stdio; exposes all read-only queries as tools |
 | `diagnose` | no | `--topic connectivity|slow|bandwidth`; `--process <name|pid|pid@start_time_ticks>` |
 | `monitor` | yes | Collector loop; trims history and events by retention and byte cap |
 | `tui` | yes | ratatui interface; pause freezes the view while the heartbeat continues |
@@ -256,7 +265,7 @@ Published schemas (JSON Schema draft 2020-12):
 - [`docs/schema/netlens.query.v1.schema.json`](docs/schema/netlens.query.v1.schema.json)
 - [`docs/schema/netlens.export.v1.schema.json`](docs/schema/netlens.export.v1.schema.json)
 
-See [`docs/agent-interface.md`](docs/agent-interface.md) for every command shape, filter, exit code, and JSONL record rule.
+See [`docs/agent-interface.md`](docs/agent-interface.md) for every command shape, filter, exit code, and JSONL record rule. For MCP clients, run `netlens mcp`; see [`docs/mcp.md`](docs/mcp.md) for configuration, tool names, arguments, and safety rules.
 
 ---
 
@@ -311,13 +320,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.1.0  
-**Tests:** 99 passing (83 unit, 13 CLI integration, 3 schema conformance)  
+**Version:** v0.2.0  
+**Tests:** 109 passing (91 unit, 15 CLI integration, 3 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
-Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, and read-only state preservation.
+Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, and MCP protocol/tool handling.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.1.0 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.2.0 as a release candidate for local use and testing.
 
 ---
 
@@ -326,7 +335,39 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 - [`docs/agent-interface.md`](docs/agent-interface.md) — JSON envelope, per-command shapes, exit codes, JSONL rules, and schema links.
 - [`docs/privacy.md`](docs/privacy.md) — collected fields, state files, redaction rules, and what is never collected.
 - [`docs/architecture.md`](docs/architecture.md) — modules, data flow, heuristics, bounds, and crash recovery.
+- [`docs/roadmap.md`](docs/roadmap.md) — staged feature plan: intelligence layer, graph, investigations, and containers.
+- [`docs/mcp.md`](docs/mcp.md) — MCP server setup, tool list, arguments, and agent flow.
 - [`docs/schema/`](docs/schema/) — JSON Schemas for `netlens.query.v1` and `netlens.export.v1`.
+
+---
+
+## 📜 Changelog
+
+Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.2.0 — 2026-12-26
+
+**Added**
+- `netlens baselines`: per-process baselines from stored history with known remote endpoints, known ports, UTC active hours, socket and activity peaks, sample count, and `baseline_ready`.
+- `netlens anomalies`: evidence-backed deviations from baselines. Kinds: `new_destination`, `port_anomaly`, `connection_burst`, `new_listener`, `destination_churn`.
+- `netlens mcp`: MCP server over stdio exposing all read-only features as tools, with JSON input schemas, read-only annotations, and redacted export by default.
+- JSON Schema definitions for the new `baselines` and `anomalies` query data and tools documentation in `docs/mcp.md`.
+- Feature plan in `docs/roadmap.md`.
+- README changelog section.
+
+**Changed**
+- Package version is now 0.2.0.
+- `tests/cli.rs` and `tests/schema.rs` cover the new commands, anomaly rules, schema shapes, and MCP stdio protocol.
+
+**Testing**
+- 109 tests passing: 91 unit, 15 CLI integration, 3 schema conformance.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
+
+### v0.1.0 — 2026-12-26
+
+**Added**
+- Initial public release: read-only Linux network snapshots, bounded history collector, explainable events, evidence-oriented `diagnose`, JSON envelopes, published query/export schemas, privacy-aware export with `--redact`, `monitor`, and `tui`.
+- Reliability work: PID reuse protection, ambiguous socket candidates, crash recovery, strict storage caps, persistence health, read-error caveats, owner-only state files, and single-writer lock.
 
 ---
 

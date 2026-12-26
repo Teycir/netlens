@@ -1,0 +1,87 @@
+# MCP server
+
+`netlens mcp` runs a Model Context Protocol server over standard input and
+output. AI agents can call every read-only NetLens feature without parsing
+shell output. Each response is the same JSON envelope used by `--json`, so
+caveats, attribution confidence, evidence, and limits stay visible to the agent.
+
+The MCP server never writes state files. It does not start the collector. Run
+`netlens monitor` separately when you want stored history for `baselines`,
+`anomalies`, `events`, and `export`.
+
+## Configure an MCP client
+
+Use the absolute path to the built binary. Example for a generic stdio MCP
+client:
+
+```json
+{
+  "mcpServers": {
+    "netlens": {
+      "command": "/home/you/Repos/netlens/target/release/netlens",
+      "args": ["mcp"],
+      "env": {
+        "NETLENS_STATE_DIR": "/home/you/.local/state/netlens"
+      }
+    }
+  }
+}
+```
+
+When `NETLENS_STATE_DIR` is omitted, NetLens uses `$XDG_STATE_HOME/netlens` or
+`$HOME/.local/state/netlens`. No environment variable is required to read live
+`/proc` snapshots.
+
+## Tools
+
+| Tool | Equivalent CLI | Key arguments |
+|---|---|---|
+| `netlens_status` | `status --json` | `since` |
+| `netlens_processes` | `processes --json` | `since`, `sort_by`, `limit` |
+| `netlens_connections` | `connections --json` | `process`, `state`, `protocol`, `limit` |
+| `netlens_events` | `events --json` | `since`, `kind`, `search`, `min_severity`, `limit` |
+| `netlens_diagnose` | `diagnose --json` | `topic`, `process`, `since` |
+| `netlens_baselines` | `baselines --json` | `since`, `process`, `min_samples`, `limit` |
+| `netlens_anomalies` | `anomalies --json` | `since`, `process`, `min_samples`, `limit` |
+| `netlens_export` | `export --redact` | `since`, `format`, `redact`, `confirm_unredacted` |
+
+All tools are read-only. `process` accepts a name, numeric PID, or
+`pid@start_time_ticks`. `since` accepts `45s`, `10m`, `2h`, or `1d`; default is
+10m and the maximum is 24h. Limits clamp to 1..500.
+
+`netlens_export` returns text, not a file. Redaction is on by default. An
+unredacted export requires both `redact: false` and `confirm_unredacted: true`.
+Redaction is best-effort pattern matching, not a guarantee of anonymity.
+
+`monitor` and `tui` are not MCP tools because they write state. Start the
+collector yourself when you need history, then let agents query it.
+
+## Protocol support
+
+- Transport: stdio, one JSON-RPC 2.0 message per line.
+- Methods: `initialize`, `ping`, `tools/list`, `tools/call`.
+- Notifications such as `notifications/initialized` produce no response.
+- Server: name `netlens`, version from `Cargo.toml`.
+- Capabilities: `tools` with `listChanged: false`.
+
+Example call:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"netlens_anomalies","arguments":{"since":"15m","min_samples":6}}}
+```
+
+Tool errors return a normal result with `isError: true` and a text explanation.
+Protocol errors use JSON-RPC error codes (`-32700` parse error, `-32600` invalid
+request, `-32601` method not found, `-32602` invalid params).
+
+## Recommended agent flow
+
+1. Call `netlens_status` to check monitoring state, data-source caveats, and attribution quality.
+2. Call `netlens_anomalies` or `netlens_events` to find candidate findings.
+3. Call `netlens_processes` and `netlens_connections` to inspect the process and sockets.
+4. Call `netlens_baselines` for the process identity, then `netlens_diagnose` for limitations and next checks.
+5. Use `netlens_export` with redaction when a structured bundle is needed.
+
+The principle stays the same: NetLens supplies evidence and limits. The agent
+interprets the evidence. Every finding is a deviation from local history, not
+proof of malicious activity.

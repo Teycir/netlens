@@ -13,6 +13,8 @@ src/
   monitor.rs   MonitorCore: one tick = collect -> detector -> append frame/events -> trim -> heartbeat
   query.rs     read-only query layer: status/processes/connections/events data, redaction, export
   diagnose.rs  evidence-based observations + candidate explanations + limitations per topic
+  intel.rs     read-only baselines and anomaly findings from stored history frames
+  mcp.rs       MCP stdio server exposing read-only query/intel/diagnose tools
   tui.rs       ratatui 0.30 + crossterm 0.29 interface
 ```
 
@@ -47,6 +49,18 @@ the state directory.
 - **Behaviour change**: established-connection delta >= 3, or >= 3 new remote
   endpoints in one sample.
 - Max 8 events per frame. Detection is heuristic and states it.
+
+## Intelligence layer
+
+The `intel` module reads history frames like other queries and never writes.
+`baselines` summarizes known remote endpoints, destination ports, UTC active
+hours, and socket/activity peaks per `(pid, start_time_ticks)` identity.
+`anomalies` compares the latest sample with earlier samples in the same window:
+new destination, new destination port, connection burst, new listener, and
+destination churn (3+ new destinations). Processes with fewer earlier samples
+than `--min-samples` are skipped. Findings carry evidence, qualitative
+confidence, severity, and limitations. See `docs/roadmap.md` for the staged plan
+for deeper attribution, graph views, investigations, and container awareness.
 
 ## Attribution limits
 
