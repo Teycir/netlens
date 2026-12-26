@@ -2,6 +2,9 @@
 //! collector commands (`monitor`, `tui`) are the only ones that persist data.
 
 // Clap's derive generates large command builder frames for many subcommands.
+// The lint was renamed in newer clippy; allow unknown names so stable toolchains
+// that only know `large_stack_frames` (which does not fire here) stay green.
+#![allow(unknown_lints)]
 #![allow(clippy::large_unopt_stack_frames)]
 
 use clap::{Parser, Subcommand};
