@@ -23,11 +23,12 @@ src/
                        export; re-exports redaction
   query/redaction.rs   best-effort endpoint/URL/frame/event redaction
   diagnose.rs          evidence-based observations + candidate explanations + limitations per topic
-  intel.rs             read-only intelligence facade; re-exports baseline/anomaly/investigate/compare/explain
+  intel.rs             read-only intelligence facade; re-exports baseline/anomaly/investigate/compare/timeline/explain
   intel/baseline.rs    per-process baselines from stored frames
   intel/anomaly.rs     deviations from earlier samples for the same process identity
   intel/investigate.rs combined single-process report
   intel/compare.rs     differences between two adjacent windows
+  intel/timeline.rs    bounded incident timeline reconstructed from stored frames
   intel/explain.rs     plain-language evidence summary for one process identity
   intel/tests.rs       intelligence-layer unit tests
   graph.rs             read-only graph facade; re-exports network/history/trace views

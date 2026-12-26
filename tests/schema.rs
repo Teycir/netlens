@@ -199,6 +199,7 @@ fn schemas_parse_and_validate_live_query_output() {
         vec!["anomalies", "--json"],
         vec!["investigate", "--process", "__no_such_process__", "--json"],
         vec!["compare", "--since-a", "2h", "--since-b", "1h", "--json"],
+        vec!["timeline", "--json"],
         vec!["network-graph", "--json"],
         vec!["process-history", "--json"],
         vec!["explain", "--process", "__no_such_process__", "--json"],

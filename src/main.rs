@@ -151,6 +151,17 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Reconstruct a bounded incident timeline from stored history (read-only)
+    Timeline {
+        #[arg(long, default_value = "1h")]
+        since: String,
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Graph of process, parent, user, executable, namespace, endpoint, and port relationships
     #[command(name = "network-graph", visible_alias = "network_graph")]
     NetworkGraph {
@@ -603,6 +614,38 @@ fn human_compare(d: &intel::CompareData) {
     println!("Note: {}", d.note);
 }
 
+fn human_timeline(d: &intel::TimelineData) {
+    println!(
+        "Timeline in window {}s ({} samples, {} identities, {} of {} entries)",
+        d.window_s,
+        d.samples_in_window,
+        d.identities_tracked,
+        d.entries.len(),
+        d.total_entries
+    );
+    if let Some(p) = &d.process {
+        println!("Process filter: {p}");
+    }
+    for e in &d.entries {
+        println!(
+            "{} [{}] {} pid={} {}: {}",
+            e.ts, e.category, e.confidence, e.pid, e.process, e.title
+        );
+        println!("    {}", e.detail);
+        for ev in &e.evidence {
+            println!("    evidence: {}={}", ev.label, ev.value);
+        }
+    }
+    if d.truncated {
+        println!(
+            "... truncated (showing {} of {})",
+            d.entries.len(),
+            d.total_entries
+        );
+    }
+    println!("Note: {}", d.note);
+}
+
 fn human_network_graph(d: &graph::GraphData) {
     println!(
         "Graph in window {}s ({} samples, {} of {} processes, {} nodes, {} edges)",
@@ -819,6 +862,7 @@ fn command_name(cmd: &Cmd) -> &'static str {
         Cmd::Anomalies { .. } => "anomalies",
         Cmd::Investigate { .. } => "investigate",
         Cmd::Compare { .. } => "compare",
+        Cmd::Timeline { .. } => "timeline",
         Cmd::NetworkGraph { .. } => "network-graph",
         Cmd::ProcessHistory { .. } => "process-history",
         Cmd::Explain { .. } => "explain",
@@ -1051,6 +1095,26 @@ fn run() -> Result<(), String> {
                     print_json(&query::envelope("compare", q, &loaded, &data));
                 } else {
                     human_compare(&data);
+                }
+            }
+            Cmd::Timeline {
+                since,
+                process,
+                limit,
+                json,
+            } => {
+                let store = Store::new();
+                let since_s = since_or_exit(&since);
+                let limit = query::effective_limit(limit);
+                let now = now_ms();
+                let (loaded, data) =
+                    intel::timeline(&store, since_s, process.as_deref(), limit, now);
+                if json {
+                    let q =
+                        serde_json::json!({"since_s": since_s, "process": process, "limit": limit});
+                    print_json(&query::envelope("timeline", q, &loaded, &data));
+                } else {
+                    human_timeline(&data);
                 }
             }
             Cmd::NetworkGraph {

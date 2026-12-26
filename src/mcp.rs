@@ -254,6 +254,7 @@ mod tests {
             "netlens_anomalies",
             "netlens_investigate",
             "netlens_compare",
+            "netlens_timeline",
             "netlens_network_graph",
             "netlens_process_history",
             "netlens_explain",

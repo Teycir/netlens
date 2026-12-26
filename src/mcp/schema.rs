@@ -213,6 +213,16 @@ pub fn tools() -> Vec<Value> {
             t
         },
         tool(
+            "netlens_timeline",
+            "NetLens timeline",
+            "Bounded incident timeline reconstructed from stored history for one process selector or the whole window: first/last observations, new destinations, listening increases, and identity changes. Each entry carries evidence, confidence, and limitations.",
+            json!({
+                "since": since_property(),
+                "process": process_property(),
+                "limit": limit_property()
+            }),
+        ),
+        tool(
             "netlens_network_graph",
             "NetLens network graph",
             "Graph of process, parent, user, executable, namespace, remote endpoint, and port relationships from stored history. Returns bounded nodes and edges with evidence and limitations.",

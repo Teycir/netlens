@@ -52,6 +52,11 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] Report host-to-container attribution and namespace limits (`container` graph nodes, `container_id` on history/trace rows, best-effort caveats).
 - [x] Keep container fields optional and bounded. Document that unprivileged users may not see all namespaces.
 
+## Incident reconstruction (v0.10.0)
+
+- [x] `timeline`: bounded reconstruction of what stored history observed for a process selector or a whole window — first/last observations, new destinations, listener increases, and deep-attribution identity changes, each with evidence, confidence, and limitations.
+- [x] MCP tool `netlens_timeline` and `netlens.timeline`-style query schema coverage.
+
 ## Review hardening (v0.9.0)
 
 - [x] Namespace-aware socket collection: proc-net tables are read once per network namespace via `/proc/<pid>/net/*`; socket-inode ownership is keyed by `(inode, netns)` so inodes cannot leak across namespaces.

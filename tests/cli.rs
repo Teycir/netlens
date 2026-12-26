@@ -839,6 +839,99 @@ fn investigate_and_compare_commands_report_evidence() {
 }
 
 #[test]
+fn timeline_command_reconstructs_incident() {
+    let tmp = TempDir::new("timeline");
+    let state = tmp.path();
+    let store = Store::at(state);
+    let now = now_ms();
+    let base = ProcFrame {
+        pid: 4242,
+        start_time_ticks: 77,
+        name: "python".into(),
+        sockets: 1,
+        established: 1,
+        connecting: 0,
+        listening: 0,
+        activity: 2,
+        remotes: vec!["10.0.0.5:443".into()],
+        connecting_remotes: vec![],
+        remotes_truncated: 0,
+        ..Default::default()
+    };
+    let changed = ProcFrame {
+        pid: 4242,
+        start_time_ticks: 77,
+        name: "python".into(),
+        sockets: 3,
+        established: 3,
+        connecting: 0,
+        listening: 1,
+        activity: 6,
+        remotes: vec!["10.0.0.5:443".into(), "203.0.113.9:8443".into()],
+        connecting_remotes: vec![],
+        remotes_truncated: 0,
+        ..Default::default()
+    };
+    for (offset, proc) in [(-30_000, base.clone()), (-10_000, changed)] {
+        let mut f = empty_frame(now + offset);
+        f.procs = vec![proc];
+        store.append_frame(&f).unwrap();
+    }
+    // Newest sample lacks the identity so a process_last_seen entry is emitted.
+    store.append_frame(&empty_frame(now - 5_000)).unwrap();
+    drop(store);
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "timeline",
+            "--process",
+            "4242@77",
+            "--since",
+            "60s",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let tl = json_of(&stdout);
+    assert_eq!(tl["command"], "timeline");
+    assert_eq!(tl["data"]["process"], "4242@77");
+    assert_eq!(tl["data"]["identities_tracked"], 1);
+    let categories: Vec<&str> = tl["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["category"].as_str().unwrap())
+        .collect();
+    assert!(categories.contains(&"process_observed"));
+    assert!(categories.contains(&"new_destination"));
+    assert!(categories.contains(&"listener_increase"));
+    assert!(categories.contains(&"process_last_seen"));
+    let dest = tl["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["category"] == "new_destination")
+        .unwrap();
+    assert_eq!(dest["confidence"], "high");
+    assert!(
+        dest["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["value"] == "203.0.113.9:8443")
+    );
+
+    let (code, stdout, stderr) = run(
+        state,
+        &["timeline", "--process", "4242@77", "--since", "60s"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("Timeline in window"));
+    assert!(stdout.contains("new_destination"));
+}
+
+#[test]
 fn deep_attribution_graph_and_history_commands_report_evidence() {
     let tmp = TempDir::new("graph");
     let state = tmp.path();

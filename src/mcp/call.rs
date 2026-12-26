@@ -241,6 +241,18 @@ pub fn call_tool(store: &Store, name: &str, args: &Value) -> Result<String, Stri
             });
             to_text(&query::envelope("compare", q, &loaded, &data))
         }
+        "netlens_timeline" => {
+            let since_s = arg_since(args, "1h")?;
+            let process = arg_opt_string(args, "process")?;
+            let limit = arg_limit(args)?;
+            let (loaded, data) = intel::timeline(store, since_s, process.as_deref(), limit, now);
+            let q = json!({
+                "since_s": since_s,
+                "process": process,
+                "limit": limit
+            });
+            to_text(&query::envelope("timeline", q, &loaded, &data))
+        }
         "netlens_network_graph" => {
             let since_s = arg_since(args, "10m")?;
             let process = arg_opt_string(args, "process")?;

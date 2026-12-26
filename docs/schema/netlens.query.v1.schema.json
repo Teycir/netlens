@@ -107,6 +107,17 @@
         { "$ref": "#/$defs/envelope" },
         {
           "properties": {
+            "command": { "const": "timeline" },
+            "data": { "$ref": "#/$defs/timelineData" }
+          }
+        }
+      ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
             "command": { "const": "network_graph" },
             "data": { "$ref": "#/$defs/graphData" }
           }
@@ -894,6 +905,64 @@
         "changes": {
           "type": "array",
           "items": { "$ref": "#/$defs/compareChange" }
+        },
+        "truncated": { "type": "boolean" },
+        "note": { "type": "string" }
+      }
+    },
+    "timelineEntry": {
+      "type": "object",
+      "required": [
+        "ts_ms",
+        "ts",
+        "category",
+        "pid",
+        "start_time_ticks",
+        "process",
+        "title",
+        "detail",
+        "evidence",
+        "confidence",
+        "limitations"
+      ],
+      "properties": {
+        "ts_ms": { "type": "integer" },
+        "ts": { "type": "string" },
+        "category": { "enum": ["process_observed", "process_last_seen", "new_destination", "listener_increase", "identity_change"] },
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "type": "integer" },
+        "process": { "type": "string" },
+        "title": { "type": "string" },
+        "detail": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/evidenceItem" }
+        },
+        "confidence": { "enum": ["high", "low"] },
+        "limitations": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "timelineData": {
+      "type": "object",
+      "required": [
+        "window_s",
+        "process",
+        "samples_in_window",
+        "identities_tracked",
+        "total_entries",
+        "entries",
+        "truncated",
+        "note"
+      ],
+      "properties": {
+        "window_s": { "type": "integer" },
+        "process": { "$ref": "#/$defs/nullableString" },
+        "samples_in_window": { "type": "integer" },
+        "identities_tracked": { "type": "integer" },
+        "total_entries": { "type": "integer" },
+        "entries": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/timelineEntry" }
         },
         "truncated": { "type": "boolean" },
         "note": { "type": "string" }

@@ -199,6 +199,33 @@ B is `[since_b ago, now]`. `--since-a` must be greater than `--since-b`.
   destination diffs may be unreliable. Differences are local observations,
   not proof of a cause or malicious activity.
 
+## `timeline --since <window> [--process <id>] --json` → `data`
+
+Reconstructs a bounded incident timeline from stored history. Without
+`--process`, entries cover every identity in the window; with `--process`
+(name, numeric PID, or `pid@start_time_ticks`), only matching identities.
+`--since` defaults to 1h; `--limit` defaults to 50, max 500 entries.
+
+- `window_s`, `process` (selector echo or null), `samples_in_window`,
+  `identities_tracked`, `total_entries`, `entries[]`, `truncated`, `note`
+- `entries[]`: `{ ts_ms, ts, category, pid, start_time_ticks, process,
+  title, detail, evidence[{label,value}], confidence, limitations[] }`
+- Categories: `process_observed` (first sample of an identity in the window),
+  `process_last_seen` (identity absent from the newest sample),
+  `new_destination` (remote endpoint not seen in earlier samples of that
+  identity), `listener_increase` (listening socket count rose),
+  `identity_change` (deep attribution field changed: ppid, uid, user, exe,
+  exe_hash, net_ns, container_id)
+- The first sample of each identity seeds endpoint and identity baselines
+  without emitting events; only later changes appear. Entries are sorted by
+  timestamp, capped at `limit`; `total_entries` reports the uncapped count.
+- `confidence` is `high` for direct observations and `low` when endpoint
+  observations were truncated (`remotes_truncated`), meaning destination
+  entries may be incomplete or include false positives.
+- Entries describe local observations from stored `/proc` metadata samples,
+  not packet captures; they are evidence for reconstruction, not proof of
+  cause or intent.
+
 ## `network-graph --json` → `data`
 
 CLI aliases: `network-graph`, `network_graph`. Query args: `--since`

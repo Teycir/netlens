@@ -46,6 +46,7 @@ When `NETLENS_STATE_DIR` is omitted, NetLens uses `$XDG_STATE_HOME/netlens` or
 | `netlens_anomalies` | `anomalies --json` | `since`, `process`, `min_samples`, `churn_min`, `burst_min_sockets`, `burst_factor`, `burst_min_above_max`, `limit` |
 | `netlens_investigate` | `investigate --json` | `process` (required), `since`, `min_samples`, `limit` |
 | `netlens_compare` | `compare --json` | `since_a` and `since_b` (required; `since_a` greater), `limit` |
+| `netlens_timeline` | `timeline --json` | `since` (default 1h), `process`, `limit` |
 | `netlens_network_graph` | `network-graph --json` | `since`, `process`, `limit` |
 | `netlens_process_history` | `process-history --json` | `since`, `process`, `limit` |
 | `netlens_explain` | `explain --json` | `process` (required), `since`, `min_samples`, `limit` |
@@ -90,9 +91,10 @@ request, `-32601` method not found, `-32602` invalid params).
 2. Call `netlens_anomalies` or `netlens_events` to find candidate findings. Use `netlens_compare` with `since_a` greater than `since_b` to see what changed between two windows.
 3. Call `netlens_processes` and `netlens_connections` to inspect the process and sockets.
 4. Call `netlens_investigate` with `process` to get identity, baseline, anomalies, related events, limitations, and suggested checks in one result. Use `netlens_baselines` or `netlens_diagnose` for deeper detail.
-5. Call `netlens_network_graph` and `netlens_process_history` to inspect parent, user, executable, namespace, endpoint, port, and identity-change relationships.
-6. Call `netlens_explain` for a plain-language evidence summary of one process, or `netlens_trace` to follow its parent chain across the window.
-7. Call `netlens_report` for a shareable incident report, or `netlens_export` with redaction when a raw structured bundle is needed.
+5. Call `netlens_timeline` to reconstruct what happened for a process or across a window: first/last observations, new destinations, listener increases, and identity changes, each with evidence and confidence.
+6. Call `netlens_network_graph` and `netlens_process_history` to inspect parent, user, executable, namespace, endpoint, port, and identity-change relationships.
+7. Call `netlens_explain` for a plain-language evidence summary of one process, or `netlens_trace` to follow its parent chain across the window.
+8. Call `netlens_report` for a shareable incident report, or `netlens_export` with redaction when a raw structured bundle is needed.
 
 The principle stays the same: NetLens supplies evidence and limits. The agent
 interprets the evidence. Every finding is a deviation from local history, not

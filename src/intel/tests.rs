@@ -330,3 +330,77 @@ fn truncated_destination_observations_lower_confidence() {
     assert!(dest.limitations.iter().any(|l| l.contains("truncated")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn timeline_reconstructs_observations_changes_and_departure() {
+    let now = 10_000_000i64;
+    let mut first = pf(10, 100, "python", 2, 1, &["10.0.0.5:443"]);
+    first.ppid = Some(1);
+    let mut second = pf(
+        10,
+        100,
+        "python",
+        3,
+        2,
+        &["10.0.0.5:443", "198.51.100.9:80"],
+    );
+    second.ppid = Some(2);
+    second.remotes_truncated = 4;
+    let other = pf(20, 200, "curl", 1, 0, &["192.0.2.1:443"]);
+    let frames = vec![
+        frame(now - 3000, vec![first]),
+        frame(now - 2000, vec![second]),
+        frame(now - 1000, vec![other]),
+    ];
+    let (store, dir) = store_with("timeline", &frames);
+    let (_, data) = timeline(&store, 60, None, 500, now);
+    let kinds: Vec<&str> = data.entries.iter().map(|e| e.category.as_str()).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "process_observed",
+            "identity_change",
+            "listener_increase",
+            "new_destination",
+            "process_last_seen",
+            "process_observed",
+        ]
+    );
+    let dest = data
+        .entries
+        .iter()
+        .find(|e| e.category == "new_destination")
+        .unwrap();
+    assert_eq!(dest.confidence, "low");
+    assert!(dest.evidence.iter().any(|e| e.value == "198.51.100.9:80"));
+    let ident = data
+        .entries
+        .iter()
+        .find(|e| e.category == "identity_change")
+        .unwrap();
+    assert!(ident.evidence.iter().any(|e| e.value == "ppid"));
+    assert_eq!(data.identities_tracked, 2);
+    assert!(!data.truncated);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn timeline_process_filter_and_limit() {
+    let now = 10_000_000i64;
+    let a = pf(10, 100, "python", 1, 0, &["10.0.0.5:443"]);
+    let b = pf(20, 200, "curl", 1, 0, &["192.0.2.1:443"]);
+    let frames = vec![
+        frame(now - 2000, vec![a.clone(), b.clone()]),
+        frame(now - 1000, vec![a, b]),
+    ];
+    let (store, dir) = store_with("timeline-filter", &frames);
+    let (_, data) = timeline(&store, 60, Some("python"), 500, now);
+    assert_eq!(data.identities_tracked, 1);
+    assert!(data.entries.iter().all(|e| e.pid == 10));
+    assert_eq!(data.process.as_deref(), Some("python"));
+    let (_, limited) = timeline(&store, 60, None, 1, now);
+    assert!(limited.truncated);
+    assert_eq!(limited.entries.len(), 1);
+    assert_eq!(limited.total_entries, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}

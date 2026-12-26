@@ -91,7 +91,7 @@ NetLens does not guess. When a socket cannot be attributed to one process, it sa
 - 🕰️ **Bounded history** — optional collector writes compact frames to `history.jsonl` and events to `events.jsonl`.
 - ⚡ **Explainable events** — repeated connection failures, traffic spikes, new process activity, behaviour changes. Every event carries its evidence.
 - 📈 **Baselines and anomalies** — per-process known destinations, ports, active hours, socket peaks, and deviations such as new destinations, new ports, connection bursts, new listeners, and destination churn.
-- 🧩 **Investigation and comparison** — `investigate` combines identity, baseline, anomalies, events, limits, and suggested checks for one process. `compare` shows what changed between two adjacent windows.
+- 🧩 **Investigation and comparison** — `investigate` combines identity, baseline, anomalies, events, limits, and suggested checks for one process. `compare` shows what changed between two adjacent windows. `timeline` reconstructs a bounded incident timeline from stored history.
 - 🗣️ **Explanations, traces, and reports** — `explain` gives a plain-language evidence summary for one process, `trace` follows its parent chain across the window, and `report` exports a shareable incident bundle in JSON or Markdown with redaction.
 - 🕸️ **Deep attribution and graph** — optional parent PID, UID/user, executable path and fingerprint, network namespace, and container ID. `network-graph` maps relationships including `container` nodes; `process-history` lists first/last seen, destinations, listener counts, and identity changes.
 - 🩺 **Evidence-oriented diagnostics** — `diagnose` returns observations, candidate explanations, limitations, and suggested checks. It never claims a confirmed cause.
@@ -199,6 +199,7 @@ See [`docs/logging.md`](docs/logging.md) for levels, fields, and privacy notes.
 | `anomalies` | no | Evidence-backed deviations from per-process baselines |
 | `investigate` | no | One process: identity, baseline, anomalies, related events, limits, suggested checks |
 | `compare` | no | Compare two adjacent windows: A from `--since-a` to `--since-b`, B from `--since-b` to now |
+| `timeline` | no | Bounded incident timeline from stored history: observations, new destinations, listener increases, identity changes |
 | `network-graph` | no | Graph of process, parent, user, executable, namespace, endpoint, and port relationships |
 | `process-history` | no | Per-process first/last seen, destinations, listener counts, deep fields, identity changes |
 | `export` | only when `--out` is given | JSON or JSONL bundle; bounded frames and events; `--redact` or `--yes` |
@@ -347,13 +348,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.9.0  
-**Tests:** 128 passing (106 unit, 19 CLI integration, 4 schema conformance)  
+**Version:** v0.10.0  
+**Tests:** 131 passing (107 unit, 20 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
-Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, MCP protocol/tool handling, and log formatting/filtering.
+Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, timeline reconstruction, MCP protocol/tool handling, and log formatting/filtering.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.9.0 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.10.0 as a release candidate for local use and testing.
 
 ---
 
@@ -372,6 +373,17 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 ## 📜 Changelog
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.10.0 — 2026-12-26
+
+**Added**
+- `timeline` command and `netlens_timeline` MCP tool: bounded incident reconstruction from stored history for a process selector or a whole window. Entries cover first/last observations, new destinations, listening-socket increases, and deep-attribution identity changes, each with timestamp, evidence, confidence, and limitations. The first sample of each identity seeds baselines without emitting events; entries are capped by `--limit` (default 50, max 500) with `total_entries` reporting the uncapped count.
+- Destination entries drop to `low` confidence with an explicit limitation when endpoint observations were truncated.
+- Query schema gains `timeline` / `timelineData` / `timelineEntry` definitions (16 MCP tools total).
+
+**Testing**
+- 131 tests passing: 107 unit, 20 CLI integration, 4 schema conformance.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.9.0 — 2026-12-26
 

@@ -7,6 +7,7 @@
 //! * `anomaly` — deviations from earlier samples for the same identity
 //! * `investigate` — one combined process report
 //! * `compare` — differences between two adjacent windows
+//! * `timeline` — bounded incident reconstruction from stored frames
 
 mod anomaly;
 mod baseline;
@@ -15,6 +16,7 @@ mod explain;
 mod investigate;
 #[cfg(test)]
 mod tests;
+mod timeline;
 
 pub use anomaly::{
     AnomaliesData, Anomaly, AnomalyThresholds, anomalies, anomalies_with_thresholds,
@@ -23,6 +25,7 @@ pub use baseline::{BaselineData, ProcessBaseline, baselines};
 pub use compare::{CompareData, ProcessChange, compare};
 pub use explain::{ExplainData, ExplainFinding, explain};
 pub use investigate::{InvestigateData, ProcessSubject, investigate};
+pub use timeline::{TimelineData, TimelineEntry, timeline};
 
 /// Default number of earlier samples required before anomaly checks run.
 pub const DEFAULT_MIN_BASELINE_SAMPLES: u32 = 6;
