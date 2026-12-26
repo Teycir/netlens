@@ -224,8 +224,8 @@ CLI aliases: `process-history`, `process_history`. Same args as
 ## `explain --process <id> --json` → `data`
 
 CLI args: `--process` (required selector: name, numeric PID, or
-`pid@start_time_ticks`), `--since` (default 10m), `--min-samples` (default
-`DEFAULT_MIN_BASELINE_SAMPLES`), `--limit`.
+`pid@start_time_ticks`), `--since` (default 10m), `--min-samples` (default 6),
+`--limit`.
 
 Plain-language evidence summary for one process identity, derived from the
 `investigate` result. It reports observations, never a confirmed cause.
