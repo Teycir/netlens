@@ -51,6 +51,7 @@ pub struct TraceNode {
     pub exe: Option<String>,
     pub exe_hash: Option<String>,
     pub net_ns: Option<String>,
+    pub container_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -134,6 +135,7 @@ impl TAcc {
             exe: self.deep.exe.clone(),
             exe_hash: self.deep.exe_hash.clone(),
             net_ns: self.deep.net_ns.clone(),
+            container_id: self.deep.container_id.clone(),
         }
     }
 }
@@ -159,6 +161,7 @@ fn unobserved_node(pid: u32, relation: &str) -> TraceNode {
         exe: None,
         exe_hash: None,
         net_ns: None,
+        container_id: None,
     }
 }
 

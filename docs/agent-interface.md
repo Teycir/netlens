@@ -192,12 +192,15 @@ process identities).
 - `window_s`, `samples_in_window`, `total_processes`, `processes_included`,
   `nodes[]`, `edges[]`, `truncated`, `limitations[]`, `note`
 - `nodes[]`: `{ id, kind, label, pid, ppid, start_time_ticks, uid, user, exe,
-  exe_inode, exe_device, exe_hash, net_ns }` with nulls where unavailable
+  exe_inode, exe_device, exe_hash, net_ns, container_id }` with nulls where
+  unavailable
 - Node kinds: `process` | `parent_process` | `user` | `executable` |
-  `namespace` | `endpoint` | `port`
+  `namespace` | `container` | `endpoint` | `port`
 - `edges[]`: `{ source, target, relation, evidence[{label,value}] }`
 - Relations: `has_parent`, `runs_as`, `executes`, `in_namespace`,
-  `connects_to`, `uses_port`
+  `runs_in_container`, `connects_to`, `uses_port`
+- `container` nodes carry `container_id`, parsed best-effort from
+  `/proc/<pid>/cgroup`; an absent node does not prove host execution
 - Caps: 2000 nodes, 4000 edges, 32 endpoints per process; `truncated` marks a cap.
   Parent identity is PID only; parent names resolve from processes in the window.
 
@@ -212,11 +215,12 @@ CLI aliases: `process-history`, `process_history`. Same args as
   samples_in_window, latest_activity, peak_activity, latest_sockets,
   peak_sockets, latest_listening, max_listening, listening_seen,
   destinations[], destinations_truncated, active_hours_utc[], ppid, uid, user,
-  exe, exe_inode, exe_device, exe_hash, net_ns, exe_fingerprint_changed,
+  exe, exe_inode, exe_device, exe_hash, net_ns, container_id,
+  exe_fingerprint_changed,
   identity_changes[], identity_changes_truncated }`
 - `identity_changes[]`: `{ field, from, to, observed_at }`. Tracked fields:
   `name`, `ppid`, `uid`, `user`, `exe`, `exe_inode`, `exe_device`, `exe_hash`,
-  `net_ns`. Missing values do not count as changes. Executable fingerprint
+  `net_ns`, `container_id`. Missing values do not count as changes. Executable fingerprint
   change means inode, device, or hash changed within one identity.
 - Destinations cap at 32; identity changes cap at 32; old history frames without
   deep fields still load and show nulls.
@@ -251,7 +255,7 @@ Follows one process identity and its parent chain across stored history frames.
 - `chain[]`: `{ pid, start_time_ticks, name, relation, observed_in_window,
   samples_in_window, first_seen, last_seen, peak_sockets, peak_activity,
   max_listening, destinations[], destinations_truncated, ppid, uid, user, exe,
-  exe_hash, net_ns }` — `relation` is `subject`, `parent`, or `ancestor`;
+  exe_hash, net_ns, container_id }` — `relation` is `subject`, `parent`, or `ancestor`;
   unobserved ancestors appear with `observed_in_window: false`
 - `edges[]`: `{ child_pid, child_start_time_ticks, parent_pid,
   parent_start_time_ticks, relation: has_parent, evidence[] }`

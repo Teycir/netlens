@@ -169,6 +169,9 @@ pub struct ProcInfo {
     /// Network namespace link target from `/proc/<pid>/ns/net`, when readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub net_ns: Option<String>,
+    /// Container ID parsed from `/proc/<pid>/cgroup`, when readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_id: Option<String>,
 }
 
 /// One network interface counter reading.
@@ -237,6 +240,9 @@ pub struct ProcFrame {
     pub exe_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub net_ns: Option<String>,
+    /// Container ID parsed from `/proc/<pid>/cgroup`, when readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_id: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -317,6 +323,7 @@ impl From<&Snapshot> for Frame {
                     exe_device: p.exe_device,
                     exe_hash: p.exe_hash.clone(),
                     net_ns: p.net_ns.clone(),
+                    container_id: p.container_id.clone(),
                 })
                 .collect(),
             sockets_total: s.coverage.sockets_total,

@@ -12,6 +12,7 @@ pub struct DeepAttribution {
     pub exe_device: Option<u64>,
     pub exe_hash: Option<String>,
     pub net_ns: Option<String>,
+    pub container_id: Option<String>,
 }
 
 impl DeepAttribution {
@@ -25,6 +26,7 @@ impl DeepAttribution {
             exe_device: frame.exe_device,
             exe_hash: frame.exe_hash.clone(),
             net_ns: frame.net_ns.clone(),
+            container_id: frame.container_id.clone(),
         }
     }
 
@@ -54,6 +56,9 @@ impl DeepAttribution {
         }
         if frame.net_ns.is_some() {
             self.net_ns = frame.net_ns.clone();
+        }
+        if frame.container_id.is_some() {
+            self.container_id = frame.container_id.clone();
         }
     }
 }

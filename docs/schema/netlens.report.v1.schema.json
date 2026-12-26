@@ -165,7 +165,8 @@
         "user",
         "exe",
         "exe_hash",
-        "net_ns"
+        "net_ns",
+        "container_id"
       ],
       "properties": {
         "pid": { "type": "integer" },
@@ -186,7 +187,8 @@
         "user": { "$ref": "#/$defs/nullableString" },
         "exe": { "$ref": "#/$defs/nullableString" },
         "exe_hash": { "$ref": "#/$defs/nullableString" },
-        "net_ns": { "$ref": "#/$defs/nullableString" }
+        "net_ns": { "$ref": "#/$defs/nullableString" },
+        "container_id": { "$ref": "#/$defs/nullableString" }
       }
     },
     "traceEdge": {

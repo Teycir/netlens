@@ -47,10 +47,10 @@ not capture packets, change network configuration, or embed an LLM.
 
 ## Containers and namespaces
 
-- [ ] Detect network namespace membership from `/proc/<pid>/ns/net`.
-- [ ] Map container IDs from cgroups for Docker, Podman, and containerd when readable.
-- [ ] Report host-to-container attribution and namespace limits.
-- [ ] Keep container fields optional and bounded. Document that unprivileged users may not see all namespaces.
+- [x] Detect network namespace membership from `/proc/<pid>/ns/net` (v0.4.0 `net_ns` field).
+- [x] Map container IDs from cgroups for Docker, Podman, and containerd when readable (v0.7.0).
+- [x] Report host-to-container attribution and namespace limits (`container` graph nodes, `container_id` on history/trace rows, best-effort caveats).
+- [x] Keep container fields optional and bounded. Document that unprivileged users may not see all namespaces.
 
 ## Later
 

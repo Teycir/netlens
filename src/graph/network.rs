@@ -15,7 +15,7 @@ const MAX_GRAPH_EDGES: usize = 4000;
 pub struct GraphNode {
     pub id: String,
     /// `process` | `parent_process` | `user` | `executable` | `namespace` |
-    /// `endpoint` | `port`
+    /// `container` | `endpoint` | `port`
     pub kind: String,
     pub label: String,
     pub pid: Option<u32>,
@@ -28,6 +28,7 @@ pub struct GraphNode {
     pub exe_device: Option<u64>,
     pub exe_hash: Option<String>,
     pub net_ns: Option<String>,
+    pub container_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -66,6 +67,7 @@ fn empty_node(id: String, kind: &str, label: String) -> GraphNode {
         exe_device: None,
         exe_hash: None,
         net_ns: None,
+        container_id: None,
     }
 }
 
@@ -172,6 +174,7 @@ pub fn network_graph(
                 exe_device: acc.deep.exe_device,
                 exe_hash: acc.deep.exe_hash.clone(),
                 net_ns: acc.deep.net_ns.clone(),
+                container_id: acc.deep.container_id.clone(),
             },
         );
 
@@ -286,6 +289,23 @@ pub fn network_graph(
             );
         }
 
+        if let Some(cid) = &acc.deep.container_id {
+            let id = format!("container:{cid}");
+            let mut node = empty_node(id.clone(), "container", cid.clone());
+            node.container_id = Some(cid.clone());
+            insert_node(&mut nodes, node);
+            insert_edge(
+                &mut edges,
+                &pid_id,
+                &id,
+                "runs_in_container",
+                vec![EvidenceItem {
+                    label: "container_id".into(),
+                    value: cid.clone(),
+                }],
+            );
+        }
+
         let mut eps: Vec<(&String, &u32)> = acc.remotes.iter().collect();
         eps.sort_by(|(ea, ca), (eb, cb)| cb.cmp(ca).then(ea.cmp(eb)));
         if eps.len() > MAX_GRAPH_ENDPOINTS_PER_PROCESS {
@@ -350,6 +370,10 @@ pub fn network_graph(
             .into(),
         "Executable hashes are fast FNV-1a fingerprints of readable files up to 4 MiB, not \
          cryptographic signatures."
+            .into(),
+        "Container IDs are parsed from cgroup paths and are best-effort: runtimes that hide \
+         cgroup details, nested containers, or unreadable /proc entries yield no container \
+         node. An absent container node does not prove a process runs on the host."
             .into(),
         "Remote endpoints are metadata from /proc socket tables. Payloads, DNS queries, and \
          remote-side state are not observable."

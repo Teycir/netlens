@@ -4,6 +4,7 @@
 
 - `/proc/net/tcp`, `tcp6`, `udp`, `udp6`, `/proc/net/dev`
 - `/proc/<pid>` directory metadata (UID), `/proc/<pid>/comm`, `/proc/<pid>/stat` field 22 (start time) and `/proc/<pid>/fd/*` symlinks (to map socket inodes to PIDs)
+- Optional deep attribution reads when permissions allow: `/proc/<pid>/stat` parent PID, `/proc/<pid>/status` UID, `/etc/passwd` login names, `/proc/<pid>/exe` path and bounded executable fingerprint, `/proc/<pid>/ns/net` namespace link, and `/proc/<pid>/cgroup` for a container ID parsed from cgroup paths (Docker, Podman/libpod, containerd, CRI-O)
 - `/proc` process listing for PID names and existence checks
 
 It does **not** read packet contents, does not capture traffic, does not query

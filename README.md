@@ -93,7 +93,7 @@ NetLens does not guess. When a socket cannot be attributed to one process, it sa
 - 📈 **Baselines and anomalies** — per-process known destinations, ports, active hours, socket peaks, and deviations such as new destinations, new ports, connection bursts, new listeners, and destination churn.
 - 🧩 **Investigation and comparison** — `investigate` combines identity, baseline, anomalies, events, limits, and suggested checks for one process. `compare` shows what changed between two adjacent windows.
 - 🗣️ **Explanations, traces, and reports** — `explain` gives a plain-language evidence summary for one process, `trace` follows its parent chain across the window, and `report` exports a shareable incident bundle in JSON or Markdown with redaction.
-- 🕸️ **Deep attribution and graph** — optional parent PID, UID/user, executable path and fingerprint, and network namespace. `network-graph` maps relationships; `process-history` lists first/last seen, destinations, listener counts, and identity changes.
+- 🕸️ **Deep attribution and graph** — optional parent PID, UID/user, executable path and fingerprint, network namespace, and container ID. `network-graph` maps relationships including `container` nodes; `process-history` lists first/last seen, destinations, listener counts, and identity changes.
 - 🩺 **Evidence-oriented diagnostics** — `diagnose` returns observations, candidate explanations, limitations, and suggested checks. It never claims a confirmed cause.
 - 🤖 **Agent-friendly JSON** — one envelope on every query, stable `schema_version`, and published JSON Schemas.
 - 🔌 **MCP server** — `netlens mcp` exposes every read-only feature as an MCP tool over stdio for AI agents.
@@ -347,13 +347,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.6.0  
-**Tests:** 121 passing (99 unit, 18 CLI integration, 4 schema conformance)  
+**Version:** v0.7.0  
+**Tests:** 122 passing (100 unit, 18 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
-Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, explain/trace/report outputs and redaction gating, MCP protocol/tool handling, and log formatting/filtering.
+Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, MCP protocol/tool handling, and log formatting/filtering.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.6.0 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.7.0 as a release candidate for local use and testing.
 
 ---
 
@@ -372,6 +372,23 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 ## 📜 Changelog
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.7.0 — 2026-12-26
+
+**Added**
+- Container awareness: `container_id` parsed best-effort from `/proc/<pid>/cgroup` for Docker, Podman/libpod, containerd, and CRI-O (64-hex path segments and `<runtime>-<id>.scope` units, cgroup v1 and v2).
+- `container_id` flows through snapshots, history frames, `process-history` rows, `trace` chain nodes, and `network-graph` process nodes; `container_id` is tracked as an identity change.
+- `network-graph` gains a `container` node kind and `runs_in_container` edge for host-to-container attribution, with limitations documenting that absent container nodes do not prove host execution.
+- JSON Schema updates: `container_id` on graph/history/trace defs, `container` node kind, `runs_in_container` edge relation.
+
+**Changed**
+- Package version is now 0.7.0.
+- `docs/roadmap.md` completes the containers and namespaces section.
+- `docs/privacy.md` now documents all deep attribution reads including cgroup.
+
+**Testing**
+- 122 tests passing: 100 unit, 18 CLI integration, 4 schema conformance.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.6.0 — 2026-12-26
 

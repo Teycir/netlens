@@ -886,11 +886,12 @@
         "exe_inode",
         "exe_device",
         "exe_hash",
-        "net_ns"
+        "net_ns",
+        "container_id"
       ],
       "properties": {
         "id": { "type": "string" },
-        "kind": { "enum": ["process", "parent_process", "user", "executable", "namespace", "endpoint", "port"] },
+        "kind": { "enum": ["process", "parent_process", "user", "executable", "namespace", "container", "endpoint", "port"] },
         "label": { "type": "string" },
         "pid": { "$ref": "#/$defs/nullableInteger" },
         "ppid": { "$ref": "#/$defs/nullableInteger" },
@@ -901,7 +902,8 @@
         "exe_inode": { "$ref": "#/$defs/nullableInteger" },
         "exe_device": { "$ref": "#/$defs/nullableInteger" },
         "exe_hash": { "$ref": "#/$defs/nullableString" },
-        "net_ns": { "$ref": "#/$defs/nullableString" }
+        "net_ns": { "$ref": "#/$defs/nullableString" },
+        "container_id": { "$ref": "#/$defs/nullableString" }
       }
     },
     "graphEdge": {
@@ -910,7 +912,7 @@
       "properties": {
         "source": { "type": "string" },
         "target": { "type": "string" },
-        "relation": { "enum": ["has_parent", "runs_as", "executes", "in_namespace", "connects_to", "uses_port"] },
+        "relation": { "enum": ["has_parent", "runs_as", "executes", "in_namespace", "runs_in_container", "connects_to", "uses_port"] },
         "evidence": {
           "type": "array",
           "items": { "$ref": "#/$defs/evidenceItem" }
@@ -985,6 +987,7 @@
         "exe_device",
         "exe_hash",
         "net_ns",
+        "container_id",
         "exe_fingerprint_changed",
         "identity_changes",
         "identity_changes_truncated"
@@ -1020,6 +1023,7 @@
         "exe_device": { "$ref": "#/$defs/nullableInteger" },
         "exe_hash": { "$ref": "#/$defs/nullableString" },
         "net_ns": { "$ref": "#/$defs/nullableString" },
+        "container_id": { "$ref": "#/$defs/nullableString" },
         "exe_fingerprint_changed": { "type": "boolean" },
         "identity_changes": {
           "type": "array",
@@ -1141,7 +1145,8 @@
         "user",
         "exe",
         "exe_hash",
-        "net_ns"
+        "net_ns",
+        "container_id"
       ],
       "properties": {
         "pid": { "type": "integer" },
@@ -1162,7 +1167,8 @@
         "user": { "$ref": "#/$defs/nullableString" },
         "exe": { "$ref": "#/$defs/nullableString" },
         "exe_hash": { "$ref": "#/$defs/nullableString" },
-        "net_ns": { "$ref": "#/$defs/nullableString" }
+        "net_ns": { "$ref": "#/$defs/nullableString" },
+        "container_id": { "$ref": "#/$defs/nullableString" }
       }
     },
     "traceEdge": {

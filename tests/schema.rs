@@ -396,7 +396,8 @@ fn connection_and_event_defs_cover_ambiguous_and_system_cases() {
         "exe_inode": 11,
         "exe_device": 22,
         "exe_hash": "fnv1a64:0123456789abcdef",
-        "net_ns": "net:[4026531840]"
+        "net_ns": "net:[4026531840]",
+        "container_id": "a".repeat(64)
     });
     validate_def(&query, "graphNode", &graph_node, "graph_node").unwrap();
 
@@ -441,6 +442,7 @@ fn connection_and_event_defs_cover_ambiguous_and_system_cases() {
         "exe_device": 22,
         "exe_hash": "fnv1a64:0123456789abcdef",
         "net_ns": "net:[4026531840]",
+        "container_id": "a".repeat(64),
         "exe_fingerprint_changed": false,
         "identity_changes": [],
         "identity_changes_truncated": false

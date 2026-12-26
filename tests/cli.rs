@@ -832,10 +832,12 @@ fn deep_attribution_graph_and_history_commands_report_evidence() {
         exe_device: Some(22),
         exe_hash: Some("fnv1a64:aaaa".into()),
         net_ns: Some("net:[4026531840]".into()),
+        container_id: Some("a".repeat(64)),
     };
     let mut changed = identity.clone();
     changed.exe_inode = Some(12);
     changed.exe_hash = Some("fnv1a64:bbbb".into());
+    changed.container_id = Some("b".repeat(64));
     let unrelated = ProcFrame {
         pid: 5000,
         start_time_ticks: 99,
@@ -874,6 +876,7 @@ fn deep_attribution_graph_and_history_commands_report_evidence() {
     assert_eq!(row["ppid"], 1);
     assert_eq!(row["user"], "alice");
     assert_eq!(row["exe_hash"], "fnv1a64:bbbb");
+    assert_eq!(row["container_id"], "b".repeat(64));
     assert_eq!(row["exe_fingerprint_changed"], true);
     assert_eq!(row["listening_seen"], true);
     assert_eq!(row["max_listening"], 1);
@@ -883,6 +886,7 @@ fn deep_attribution_graph_and_history_commands_report_evidence() {
     let changes = row["identity_changes"].as_array().unwrap();
     assert!(changes.iter().any(|c| c["field"] == "exe_inode"));
     assert!(changes.iter().any(|c| c["field"] == "exe_hash"));
+    assert!(changes.iter().any(|c| c["field"] == "container_id"));
 
     let (code, stdout, stderr) = run(
         state,
@@ -907,6 +911,7 @@ fn deep_attribution_graph_and_history_commands_report_evidence() {
         "user",
         "executable",
         "namespace",
+        "container",
         "endpoint",
         "port",
     ] {
@@ -921,6 +926,16 @@ fn deep_attribution_graph_and_history_commands_report_evidence() {
     assert_eq!(proc_node["net_ns"], "net:[4026531840]");
     assert!(nodes.iter().any(|n| n["id"] == "endpoint:203.0.113.9:8443"));
     assert!(nodes.iter().any(|n| n["id"] == "port:8443"));
+    let container_node = nodes
+        .iter()
+        .find(|n| n["kind"] == "container")
+        .expect("container node");
+    assert_eq!(
+        container_node["id"].as_str().unwrap(),
+        format!("container:{}", "b".repeat(64))
+    );
+    assert_eq!(container_node["container_id"], "b".repeat(64));
+    assert_eq!(proc_node["container_id"], "b".repeat(64));
     assert!(
         !nodes.iter().any(|n| n["id"] == "endpoint:198.51.100.1:80"),
         "process filter must exclude unrelated process endpoints"
@@ -931,6 +946,7 @@ fn deep_attribution_graph_and_history_commands_report_evidence() {
         "runs_as",
         "executes",
         "in_namespace",
+        "runs_in_container",
         "connects_to",
         "uses_port",
     ] {

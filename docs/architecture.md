@@ -99,15 +99,18 @@ Snapshots and history frames carry optional deep fields when `/proc` permissions
 allow: parent PID from `/proc/<pid>/stat`, real UID and login name from
 `/proc/<pid>/status` plus `/etc/passwd`, executable path from
 `/proc/<pid>/exe` (bounded to 512 characters), executable inode and device, an
-FNV-1a fingerprint of readable executables up to 4 MiB (cached in process), and
-the network namespace link from `/proc/<pid>/ns/net`. Fields use `serde`
+FNV-1a fingerprint of readable executables up to 4 MiB (cached in process), the
+network namespace link from `/proc/<pid>/ns/net`, and a container ID parsed
+from `/proc/<pid>/cgroup` (64-hex segment or `<runtime>-<id>.scope` unit for
+Docker, Podman/libpod, containerd, and CRI-O). Fields use `serde`
 defaults and are omitted when `None`, so older history files still load.
-`network-graph` maps process, parent, user, executable, namespace, remote
-endpoint, and port nodes with evidence-bearing edges, bounded to 2000 nodes,
+`network-graph` maps process, parent, user, executable, namespace, container,
+remote endpoint, and port nodes with evidence-bearing edges (`runs_in_container`
+links a process to its parsed container ID), bounded to 2000 nodes,
 4000 edges, and 32 endpoints per process. `process-history` summarizes one row
 per `(pid, start_time_ticks)` identity with first/last seen, destinations,
 listener counts, deep fields, and changes in name, parent, user, executable,
-fingerprint, or namespace. Parent identity is PID only, so PID reuse can
+fingerprint, namespace, or container ID. Parent identity is PID only, so PID reuse can
 confuse parent links; executable hashes are fast fingerprints, not
 cryptographic signatures.
 

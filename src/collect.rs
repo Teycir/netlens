@@ -298,6 +298,36 @@ struct DeepProc {
     exe_device: Option<u64>,
     exe_hash: Option<String>,
     net_ns: Option<String>,
+    container_id: Option<String>,
+}
+
+/// Extract a container ID from cgroup membership text (v1 or v2). Recognizes
+/// Docker, Podman/libpod, containerd, CRI-O, and generic 64-hex path segments
+/// or `<runtime>-<id>.scope` systemd units.
+fn container_id_from_cgroup(text: &str) -> Option<String> {
+    const ID_LEN: usize = 64;
+    for line in text.lines() {
+        let mut segment = line.rsplit('/').next().unwrap_or("").trim();
+        if let Some(stripped) = segment.strip_suffix(".scope") {
+            segment = stripped;
+        }
+        for prefix in [
+            "cri-containerd-",
+            "containerd-",
+            "cri-o-",
+            "libpod-",
+            "docker-",
+        ] {
+            if let Some(rest) = segment.strip_prefix(prefix) {
+                segment = rest;
+                break;
+            }
+        }
+        if segment.len() == ID_LEN && segment.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(segment.to_string());
+        }
+    }
+    None
 }
 
 fn deep_proc(pid: u32, expected_start: u64, users: &HashMap<u32, String>) -> DeepProc {
@@ -323,6 +353,9 @@ fn deep_proc(pid: u32, expected_start: u64, users: &HashMap<u32, String>) -> Dee
     let net_ns = fs::read_link(format!("{base}/ns/net"))
         .ok()
         .map(|p| truncate_chars(&p.to_string_lossy(), 64));
+    let container_id = fs::read_to_string(format!("{base}/cgroup"))
+        .ok()
+        .and_then(|s| container_id_from_cgroup(&s));
     if expected_start != 0 && process_start_time(pid) != expected_start {
         return DeepProc::default();
     }
@@ -335,6 +368,7 @@ fn deep_proc(pid: u32, expected_start: u64, users: &HashMap<u32, String>) -> Dee
         exe_device,
         exe_hash,
         net_ns,
+        container_id,
     }
 }
 
@@ -640,6 +674,7 @@ fn build_snapshot(
             exe_device: deep.exe_device,
             exe_hash: deep.exe_hash,
             net_ns: deep.net_ns,
+            container_id: deep.container_id,
         });
     }
     processes.sort_by(|x, y| {
@@ -774,6 +809,47 @@ mod tests {
         assert_eq!(
             truncate_chars(&long, MAX_EXE_PATH_CHARS).chars().count(),
             MAX_EXE_PATH_CHARS
+        );
+    }
+
+    #[test]
+    fn container_id_parses_cgroup_runtime_formats() {
+        let id = "a".repeat(64);
+        let id2 = "0123456789abcdef".repeat(4);
+        assert_eq!(
+            container_id_from_cgroup(&format!("0::/docker/{id}\n")),
+            Some(id.clone())
+        );
+        assert_eq!(
+            container_id_from_cgroup(&format!(
+                "0::/user.slice/user-1000.slice/user@1000.service/docker-{id}.scope\n"
+            )),
+            Some(id.clone())
+        );
+        assert_eq!(
+            container_id_from_cgroup(&format!("0::/machine.slice/libpod-{id}.scope\n")),
+            Some(id.clone())
+        );
+        assert_eq!(
+            container_id_from_cgroup(&format!("0::/kubepods.slice/cri-containerd-{id}.scope\n")),
+            Some(id.clone())
+        );
+        assert_eq!(
+            container_id_from_cgroup(&format!("1:name=systemd:/docker/{id}\n")),
+            Some(id)
+        );
+        assert_eq!(
+            container_id_from_cgroup("0::/user.slice/session.scope\n"),
+            None
+        );
+        assert_eq!(container_id_from_cgroup(""), None);
+        assert_eq!(
+            container_id_from_cgroup(&format!("0::/docker/{}\n", "a".repeat(63))),
+            None
+        );
+        assert_eq!(
+            container_id_from_cgroup(&format!("0::/docker/{id2}extra\n")),
+            None
         );
     }
 

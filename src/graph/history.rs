@@ -44,6 +44,7 @@ pub struct ProcessHistoryRow {
     pub exe_device: Option<u64>,
     pub exe_hash: Option<String>,
     pub net_ns: Option<String>,
+    pub container_id: Option<String>,
     pub exe_fingerprint_changed: bool,
     pub identity_changes: Vec<IdentityChange>,
     pub identity_changes_truncated: bool,
@@ -270,6 +271,14 @@ pub fn process_history(
                 p.net_ns.clone(),
                 frame.ts_ms,
             );
+            let _ = track_change(
+                &mut acc.changes,
+                &mut acc.changes_truncated,
+                "container_id",
+                &mut acc.deep.container_id,
+                p.container_id.clone(),
+                frame.ts_ms,
+            );
         }
     }
 
@@ -309,6 +318,7 @@ pub fn process_history(
                     exe_device: a.deep.exe_device,
                     exe_hash: a.deep.exe_hash,
                     net_ns: a.deep.net_ns,
+                    container_id: a.deep.container_id,
                     exe_fingerprint_changed: a.exe_fingerprint_changed,
                     identity_changes: a.changes,
                     identity_changes_truncated: a.changes_truncated,
@@ -328,8 +338,8 @@ pub fn process_history(
 
     let limitations = vec![
         "Deep attribution fields (parent PID, UID/user, executable path, fingerprint, network \
-         namespace) are read from /proc when permissions allow and may be missing for other \
-         users, older history frames, or short-lived processes."
+         namespace, container ID) are read from /proc when permissions allow and may be missing \
+         for other users, older history frames, or short-lived processes."
             .into(),
         "Executable hashes are fast FNV-1a fingerprints of readable files up to 4 MiB, not \
          cryptographic signatures."
