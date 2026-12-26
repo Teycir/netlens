@@ -669,6 +669,13 @@ fn baselines_and_anomalies_commands_report_evidence() {
     let ports = b["data"]["processes"][0]["known_ports"].as_array().unwrap();
     assert!(ports.contains(&serde_json::json!(443)));
     assert!(ports.contains(&serde_json::json!(8443)));
+    assert!(
+        b["data"]["processes"][0]["active_days_utc"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    );
 
     let (code, stdout, stderr) = run(
         state,
@@ -701,6 +708,31 @@ fn baselines_and_anomalies_commands_report_evidence() {
         assert!(!anomaly["evidence"].as_array().unwrap().is_empty());
         assert!(!anomaly["limitations"].as_array().unwrap().is_empty());
     }
+    assert_eq!(a["data"]["thresholds"]["churn_min_destinations"], 3);
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "anomalies",
+            "--since",
+            "60s",
+            "--process",
+            "python",
+            "--churn-min",
+            "10",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let relaxed = json_of(&stdout);
+    assert_eq!(relaxed["data"]["thresholds"]["churn_min_destinations"], 10);
+    let relaxed_kinds: Vec<&str> = relaxed["data"]["anomalies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["kind"].as_str().unwrap())
+        .collect();
+    assert!(!relaxed_kinds.contains(&"destination_churn"));
 }
 
 #[test]

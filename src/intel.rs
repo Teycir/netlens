@@ -16,7 +16,9 @@ mod investigate;
 #[cfg(test)]
 mod tests;
 
-pub use anomaly::{AnomaliesData, Anomaly, anomalies};
+pub use anomaly::{
+    AnomaliesData, Anomaly, AnomalyThresholds, anomalies, anomalies_with_thresholds,
+};
 pub use baseline::{BaselineData, ProcessBaseline, baselines};
 pub use compare::{CompareData, ProcessChange, compare};
 pub use explain::{ExplainData, ExplainFinding, explain};

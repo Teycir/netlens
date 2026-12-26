@@ -77,6 +77,7 @@ fn baselines_summarize_endpoints_ports_hours_and_readiness() {
     assert_eq!(row.known_remote_endpoints, vec!["10.0.0.5:443"]);
     assert_eq!(row.known_ports, vec![443]);
     assert_eq!(row.active_hours_utc.len(), 1);
+    assert_eq!(row.active_days_utc, vec![utc_weekday(now - 6000)]);
     assert_eq!(row.peak_sockets, 2);
     let (_, strict) = baselines(&store, 60, None, 4, 50, now + 1000);
     assert!(!strict.processes[0].baseline_ready);
@@ -223,5 +224,80 @@ fn anomalies_are_sorted_and_limited() {
     // Attention findings sort before notice findings; ties sort by kind.
     assert_eq!(data.anomalies[0].kind, "connection_burst");
     assert_eq!(data.anomalies[0].severity, Severity::Attention);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anomaly_thresholds_change_findings_and_are_reported() {
+    let now = 60_000_000i64;
+    let base = pf(42, 500, "python", 1, 0, &["10.0.0.5:443"]);
+    let mut frames: Vec<Frame> = (0..6)
+        .map(|i| frame(now - 12_000 + i * 1000, vec![base.clone()]))
+        .collect();
+    // Three new destinations and a socket jump: meets default churn/burst rules.
+    let changed = pf(
+        42,
+        500,
+        "python",
+        6,
+        2,
+        &[
+            "10.0.0.5:443",
+            "203.0.113.10:8443",
+            "198.51.100.20:443",
+            "192.0.2.30:22",
+        ],
+    );
+    frames.push(frame(now, vec![changed]));
+    let (store, dir) = store_with("thresholds", &frames);
+
+    let (_, relaxed) = anomalies_with_thresholds(
+        &store,
+        60,
+        None,
+        6,
+        100,
+        now + 1000,
+        AnomalyThresholds {
+            churn_min_destinations: 10,
+            ..Default::default()
+        },
+    );
+    assert_eq!(relaxed.thresholds.churn_min_destinations, 10);
+    assert!(
+        !relaxed
+            .anomalies
+            .iter()
+            .any(|a| a.kind == "destination_churn")
+    );
+
+    let (_, strict) = anomalies_with_thresholds(
+        &store,
+        60,
+        None,
+        6,
+        100,
+        now + 1000,
+        AnomalyThresholds {
+            burst_factor: 100.0,
+            ..Default::default()
+        },
+    );
+    assert_eq!(strict.thresholds.burst_factor, 100.0);
+    assert!(
+        !strict
+            .anomalies
+            .iter()
+            .any(|a| a.kind == "connection_burst")
+    );
+
+    let (_, default) = anomalies(&store, 60, None, 6, 100, now + 1000);
+    assert_eq!(default.thresholds.churn_min_destinations, 3);
+    assert!(
+        default
+            .anomalies
+            .iter()
+            .any(|a| a.kind == "destination_churn")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

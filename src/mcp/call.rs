@@ -40,6 +40,19 @@ fn arg_limit(args: &Value) -> Result<u32, String> {
     arg_u32(args, "limit", query::DEFAULT_LIMIT, 1, query::MAX_LIMIT)
 }
 
+fn arg_f64(args: &Value, name: &str, default: f64, min: f64, max: f64) -> Result<f64, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Number(n)) => {
+            let v = n
+                .as_f64()
+                .ok_or_else(|| format!("argument '{name}' must be a number"))?;
+            Ok(v.clamp(min, max))
+        }
+        Some(_) => Err(format!("argument '{name}' must be a number")),
+    }
+}
+
 fn arg_bool(args: &Value, name: &str, default: bool) -> Result<bool, String> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(default),
@@ -171,8 +184,22 @@ pub fn call_tool(store: &Store, name: &str, args: &Value) -> Result<String, Stri
             let process = arg_opt_string(args, "process")?;
             let min_samples = arg_min_samples(args)?;
             let limit = arg_limit(args)?;
-            let (loaded, data) =
-                intel::anomalies(store, since_s, process.as_deref(), min_samples, limit, now);
+            let thresholds = intel::AnomalyThresholds {
+                churn_min_destinations: arg_u32(args, "churn_min", 3, 1, 1024)? as usize,
+                burst_min_latest_sockets: arg_u32(args, "burst_min_sockets", 4, 1, 1_000_000)?,
+                burst_factor: arg_f64(args, "burst_factor", 2.0, 1.0, 1000.0)?,
+                burst_min_above_max: arg_u32(args, "burst_min_above_max", 2, 0, 1_000_000)?,
+            }
+            .clamped();
+            let (loaded, data) = intel::anomalies_with_thresholds(
+                store,
+                since_s,
+                process.as_deref(),
+                min_samples,
+                limit,
+                now,
+                thresholds,
+            );
             let q = json!({
                 "since_s": since_s,
                 "process": process,

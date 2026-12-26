@@ -8,10 +8,50 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_NEW_DESTINATION_ANOMALIES: usize = 8;
 const MAX_PORT_ANOMALIES: usize = 8;
-const CHURN_MIN_DESTINATIONS: usize = 3;
-const BURST_MIN_LATEST_SOCKETS: u32 = 4;
-const BURST_FACTOR: f64 = 2.0;
-const BURST_MIN_ABOVE_MAX: u32 = 2;
+const DEFAULT_CHURN_MIN_DESTINATIONS: usize = 3;
+const DEFAULT_BURST_MIN_LATEST_SOCKETS: u32 = 4;
+const DEFAULT_BURST_FACTOR: f64 = 2.0;
+const DEFAULT_BURST_MIN_ABOVE_MAX: u32 = 2;
+
+/// Tunable thresholds for anomaly rules. Defaults match the historical
+/// constants; callers may override per query.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct AnomalyThresholds {
+    /// Minimum new destinations in the latest sample for `destination_churn`.
+    pub churn_min_destinations: usize,
+    /// Minimum latest socket count before `connection_burst` is considered.
+    pub burst_min_latest_sockets: u32,
+    /// Latest sockets must be at least this multiple of the baseline average.
+    pub burst_factor: f64,
+    /// Latest sockets must exceed the baseline maximum by at least this many.
+    pub burst_min_above_max: u32,
+}
+
+impl AnomalyThresholds {
+    /// Clamp values into sane ranges; non-finite factors fall back to default.
+    pub fn clamped(mut self) -> Self {
+        self.churn_min_destinations = self.churn_min_destinations.clamp(1, 1024);
+        self.burst_min_latest_sockets = self.burst_min_latest_sockets.clamp(1, 1_000_000);
+        self.burst_factor = if self.burst_factor.is_finite() {
+            self.burst_factor.clamp(1.0, 1000.0)
+        } else {
+            DEFAULT_BURST_FACTOR
+        };
+        self.burst_min_above_max = self.burst_min_above_max.min(1_000_000);
+        self
+    }
+}
+
+impl Default for AnomalyThresholds {
+    fn default() -> Self {
+        Self {
+            churn_min_destinations: DEFAULT_CHURN_MIN_DESTINATIONS,
+            burst_min_latest_sockets: DEFAULT_BURST_MIN_LATEST_SOCKETS,
+            burst_factor: DEFAULT_BURST_FACTOR,
+            burst_min_above_max: DEFAULT_BURST_MIN_ABOVE_MAX,
+        }
+    }
+}
 
 /// One evidence-backed deviation from a process baseline.
 #[derive(Clone, Debug, Serialize)]
@@ -35,6 +75,7 @@ pub struct Anomaly {
 pub struct AnomaliesData {
     pub window_s: u64,
     pub min_baseline_samples: u32,
+    pub thresholds: AnomalyThresholds,
     pub samples_in_window: usize,
     pub evaluated_processes: usize,
     pub processes_below_baseline: usize,
@@ -103,6 +144,28 @@ pub fn anomalies(
     limit: u32,
     now: i64,
 ) -> (Loaded, AnomaliesData) {
+    anomalies_with_thresholds(
+        store,
+        since_s,
+        process,
+        min_samples,
+        limit,
+        now,
+        AnomalyThresholds::default(),
+    )
+}
+
+/// `anomalies` with caller-supplied rule thresholds.
+pub fn anomalies_with_thresholds(
+    store: &Store,
+    since_s: u64,
+    process: Option<&str>,
+    min_samples: u32,
+    limit: u32,
+    now: i64,
+    thresholds: AnomalyThresholds,
+) -> (Loaded, AnomaliesData) {
+    let thresholds = thresholds.clamped();
     let loaded = query::load(store, since_s, now, true);
     let selector = parse_selector(process);
     let mut out: Vec<Anomaly> = Vec::new();
@@ -159,7 +222,7 @@ pub fn anomalies(
                     new_destinations.push(endpoint);
                 }
             }
-            if new_destinations.len() >= CHURN_MIN_DESTINATIONS {
+            if new_destinations.len() >= thresholds.churn_min_destinations {
                 out.push(anomaly(
                     "destination_churn",
                     Severity::Attention,
@@ -279,9 +342,12 @@ pub fn anomalies(
             }
 
             let avg_sockets = acc.sockets_sum as f64 / f64::from(acc.samples.max(1));
-            if p.sockets >= BURST_MIN_LATEST_SOCKETS
-                && p.sockets >= acc.sockets_max.saturating_add(BURST_MIN_ABOVE_MAX)
-                && f64::from(p.sockets) >= avg_sockets * BURST_FACTOR
+            if p.sockets >= thresholds.burst_min_latest_sockets
+                && p.sockets
+                    >= acc
+                        .sockets_max
+                        .saturating_add(thresholds.burst_min_above_max)
+                && f64::from(p.sockets) >= avg_sockets * thresholds.burst_factor
             {
                 out.push(anomaly(
                     "connection_burst",
@@ -365,6 +431,7 @@ pub fn anomalies(
     let data = AnomaliesData {
         window_s: since_s,
         min_baseline_samples: min_samples,
+        thresholds,
         samples_in_window: loaded.frames.len(),
         evaluated_processes: evaluated,
         processes_below_baseline: below_baseline,

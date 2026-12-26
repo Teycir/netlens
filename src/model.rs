@@ -478,6 +478,17 @@ pub fn utc_hour(ts_ms: i64) -> u8 {
         .unwrap_or(0)
 }
 
+/// UTC weekday (0=Sunday .. 6=Saturday) for an epoch-millisecond timestamp.
+pub fn utc_weekday(ts_ms: i64) -> u8 {
+    // 1970-01-01 was a Thursday (4 when Sunday=0).
+    ts_ms
+        .div_euclid(86_400_000)
+        .rem_euclid(7)
+        .checked_add(4)
+        .map(|d| (d % 7) as u8)
+        .unwrap_or(0)
+}
+
 pub fn iso_utc_from_ms(ts_ms: i64) -> String {
     let secs = ts_ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);

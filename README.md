@@ -347,13 +347,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.7.0  
-**Tests:** 124 passing (101 unit, 19 CLI integration, 4 schema conformance)  
+**Version:** v0.8.0  
+**Tests:** 125 passing (102 unit, 19 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
 Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, MCP protocol/tool handling, and log formatting/filtering.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.7.0 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.8.0 as a release candidate for local use and testing.
 
 ---
 
@@ -372,6 +372,20 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 ## 📜 Changelog
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.8.0 — 2026-12-26
+
+**Added**
+- Configurable anomaly thresholds: `anomalies` gains `--churn-min`, `--burst-min-sockets`, `--burst-factor`, and `--burst-min-above-max` (all clamped); the effective values are echoed in `data.thresholds` and printed in human output. `netlens_anomalies` accepts the same settings as `churn_min`, `burst_min_sockets`, `burst_factor`, and `burst_min_above_max`.
+- Baseline weekday bucket: `baselines` rows now include `active_days_utc` (UTC weekdays 0=Sunday..6=Saturday) alongside `active_hours_utc`.
+
+**Changed**
+- Package version is now 0.8.0.
+- `docs/roadmap.md` completes the intelligence layer section; all planned items are now released.
+
+**Testing**
+- 125 tests passing: 102 unit, 19 CLI integration, 4 schema conformance.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.7.0 — 2026-12-26
 

@@ -150,6 +150,30 @@ pub fn tools() -> Vec<Value> {
                 "since": since_property(),
                 "process": process_property(),
                 "min_samples": min_samples_property(),
+                "churn_min": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1024,
+                    "description": "Minimum new remote endpoints in the latest sample for destination_churn. Default 3."
+                },
+                "burst_min_sockets": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000,
+                    "description": "Minimum latest socket count before connection_burst is considered. Default 4."
+                },
+                "burst_factor": {
+                    "type": "number",
+                    "minimum": 1.0,
+                    "maximum": 1000.0,
+                    "description": "Latest sockets must be at least this multiple of the baseline average for connection_burst. Default 2.0."
+                },
+                "burst_min_above_max": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000000,
+                    "description": "Latest sockets must exceed the baseline maximum by at least this many for connection_burst. Default 2."
+                },
                 "limit": limit_property()
             }),
         ),

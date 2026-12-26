@@ -27,7 +27,7 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] MCP stdio server exposing all read-only commands as tools, with redacted export by default.
 - [x] `investigate --process <id>`: combine identity, baseline, anomalies, events, and limits in one result.
 - [x] `compare --since-a ... --since-b ...`: show what changed between two windows.
-- [ ] More baseline time buckets and configurable thresholds.
+- [x] More baseline time buckets and configurable thresholds.
 
 ## Deep attribution and graph (released)
 

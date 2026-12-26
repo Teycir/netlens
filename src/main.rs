@@ -110,6 +110,18 @@ enum Cmd {
         process: Option<String>,
         #[arg(long, default_value_t = intel::DEFAULT_MIN_BASELINE_SAMPLES)]
         min_samples: u32,
+        /// Minimum new destinations for destination_churn (default: 3)
+        #[arg(long, default_value_t = 3usize)]
+        churn_min: usize,
+        /// Minimum latest sockets for connection_burst (default: 4)
+        #[arg(long, default_value_t = 4u32)]
+        burst_min_sockets: u32,
+        /// Burst must be at least this multiple of the baseline average (default: 2.0)
+        #[arg(long, default_value_t = 2.0f64)]
+        burst_factor: f64,
+        /// Burst must exceed the baseline maximum by at least this many sockets (default: 2)
+        #[arg(long, default_value_t = 2u32)]
+        burst_min_above_max: u32,
         #[arg(long)]
         limit: Option<u32>,
         #[arg(long)]
@@ -444,6 +456,13 @@ fn human_anomalies(d: &intel::AnomaliesData) {
         d.evaluated_processes,
         d.processes_below_baseline,
         d.total_anomalies
+    );
+    println!(
+        "Thresholds: churn_min={} burst_min_sockets={} burst_factor={} burst_min_above_max={}",
+        d.thresholds.churn_min_destinations,
+        d.thresholds.burst_min_latest_sockets,
+        d.thresholds.burst_factor,
+        d.thresholds.burst_min_above_max
     );
     for a in &d.anomalies {
         println!(
@@ -959,6 +978,10 @@ fn run() -> Result<(), String> {
                 since,
                 process,
                 min_samples,
+                churn_min,
+                burst_min_sockets,
+                burst_factor,
+                burst_min_above_max,
                 limit,
                 json,
             } => {
@@ -966,9 +989,23 @@ fn run() -> Result<(), String> {
                 let since_s = since_or_exit(&since);
                 let min_samples = intel::effective_min_samples(Some(min_samples));
                 let limit = query::effective_limit(limit);
+                let thresholds = intel::AnomalyThresholds {
+                    churn_min_destinations: churn_min,
+                    burst_min_latest_sockets: burst_min_sockets,
+                    burst_factor,
+                    burst_min_above_max,
+                }
+                .clamped();
                 let now = now_ms();
-                let (loaded, data) =
-                    intel::anomalies(&store, since_s, process.as_deref(), min_samples, limit, now);
+                let (loaded, data) = intel::anomalies_with_thresholds(
+                    &store,
+                    since_s,
+                    process.as_deref(),
+                    min_samples,
+                    limit,
+                    now,
+                    thresholds,
+                );
                 if json {
                     let q = serde_json::json!({"since_s": since_s, "process": process, "min_baseline_samples": min_samples, "limit": limit});
                     print_json(&query::envelope("anomalies", q, &loaded, &data));

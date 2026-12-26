@@ -599,7 +599,8 @@
         "known_remote_endpoints",
         "remote_endpoints_truncated",
         "known_ports",
-        "active_hours_utc"
+        "active_hours_utc",
+        "active_days_utc"
       ],
       "properties": {
         "pid": { "type": "integer" },
@@ -623,6 +624,10 @@
           "items": { "type": "integer" }
         },
         "active_hours_utc": {
+          "type": "array",
+          "items": { "type": "integer" }
+        },
+        "active_days_utc": {
           "type": "array",
           "items": { "type": "integer" }
         }
@@ -689,11 +694,27 @@
         }
       }
     },
+    "anomalyThresholds": {
+      "type": "object",
+      "required": [
+        "churn_min_destinations",
+        "burst_min_latest_sockets",
+        "burst_factor",
+        "burst_min_above_max"
+      ],
+      "properties": {
+        "churn_min_destinations": { "type": "integer" },
+        "burst_min_latest_sockets": { "type": "integer" },
+        "burst_factor": { "type": "number" },
+        "burst_min_above_max": { "type": "integer" }
+      }
+    },
     "anomaliesData": {
       "type": "object",
       "required": [
         "window_s",
         "min_baseline_samples",
+        "thresholds",
         "samples_in_window",
         "evaluated_processes",
         "processes_below_baseline",
@@ -705,6 +726,7 @@
       "properties": {
         "window_s": { "type": "integer" },
         "min_baseline_samples": { "type": "integer" },
+        "thresholds": { "$ref": "#/$defs/anomalyThresholds" },
         "samples_in_window": { "type": "integer" },
         "evaluated_processes": { "type": "integer" },
         "processes_below_baseline": { "type": "integer" },

@@ -77,13 +77,15 @@ the state directory.
 
 The `intel` module reads history frames like other queries and never writes.
 `baselines` summarizes known remote endpoints, destination ports, UTC active
-hours, and socket/activity peaks per `(pid, start_time_ticks)` identity.
-`anomalies` compares the latest sample with earlier samples in the same window:
-new destination, new destination port, connection burst, new listener, and
-destination churn (3+ new destinations). Processes with fewer earlier samples
-than `--min-samples` are skipped. Findings carry evidence, qualitative
-confidence, severity, and limitations. See `docs/roadmap.md` for the staged plan
-for deeper attribution, graph views, investigations, and container awareness.
+hours and weekdays, and socket/activity peaks per `(pid, start_time_ticks)`
+identity. `anomalies` compares the latest sample with earlier samples in the
+same window: new destination, new destination port, connection burst, new
+listener, and destination churn. Rule thresholds are tunable per query via
+`AnomalyThresholds` (`--churn-min`, `--burst-*` flags; clamped). Processes with
+fewer earlier samples than `--min-samples` are skipped. Findings carry evidence,
+qualitative confidence, severity, and limitations. See `docs/roadmap.md` for
+the staged plan for deeper attribution, graph views, investigations, and
+container awareness.
 
 `explain` condenses an `investigate` result into a plain-language summary with
 facts, findings, limitations, and suggested checks. `trace` follows recorded

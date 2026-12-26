@@ -120,20 +120,26 @@ Filters: `--process <pid|name|pid@start_time_ticks>` (exact name case-insensitiv
 
 - `window_s`, `min_baseline_samples`, `samples_in_window`, `total_processes`,
   `processes[]`, `truncated`, `baseline_note`
-- `processes[]`: `{ pid, start_time_ticks, name, samples_in_window, baseline_ready, first_seen, last_seen, latest_sockets, peak_sockets, latest_activity, peak_activity, known_remote_endpoints, remote_endpoints_truncated, known_ports, active_hours_utc }`
-  (`known_remote_endpoints` is capped at 32 and sorted; `known_ports` and
-  `active_hours_utc` are sorted; `baseline_ready` is true when
-  `samples_in_window >= min_baseline_samples`)
+- `processes[]`: `{ pid, start_time_ticks, name, samples_in_window, baseline_ready, first_seen, last_seen, latest_sockets, peak_sockets, latest_activity, peak_activity, known_remote_endpoints, remote_endpoints_truncated, known_ports, active_hours_utc, active_days_utc }`
+  (`known_remote_endpoints` is capped at 32 and sorted; `known_ports`,
+  `active_hours_utc`, and `active_days_utc` are sorted; `baseline_ready` is
+  true when `samples_in_window >= min_baseline_samples`. `active_days_utc`
+  holds UTC weekdays 0=Sunday..6=Saturday)
 
 ## `anomalies --json` → `data`
 
-Same filters and bounds as `baselines`. Anomalies compare the latest sample with
+Same filters and bounds as `baselines`, plus threshold overrides:
+`--churn-min` (default 3, clamped 1..1024), `--burst-min-sockets` (default 4,
+clamped 1..1000000), `--burst-factor` (default 2.0, clamped 1.0..1000.0), and
+`--burst-min-above-max` (default 2, clamped 0..1000000). The effective values
+are echoed in `data.thresholds`. Anomalies compare the latest sample with
 earlier samples in the same window for the same `(pid, start_time_ticks)`
 identity. Processes without at least `min_baseline_samples` earlier samples are
 skipped and counted in `processes_below_baseline`.
 
-- `window_s`, `min_baseline_samples`, `samples_in_window`, `evaluated_processes`,
-  `processes_below_baseline`, `total_anomalies`, `anomalies[]`, `truncated`, `note`
+- `window_s`, `min_baseline_samples`, `thresholds`, `samples_in_window`,
+  `evaluated_processes`, `processes_below_baseline`, `total_anomalies`,
+  `anomalies[]`, `truncated`, `note`
 - `anomalies[]`: `{ kind, severity, confidence, pid, start_time_ticks, process, title, explanation, evidence[{label,value}], first_seen, last_seen, limitations[] }`
 - `kind`: `new_destination` | `port_anomaly` | `connection_burst` |
   `new_listener` | `destination_churn`
@@ -141,9 +147,11 @@ skipped and counted in `processes_below_baseline`.
   Severity and confidence are separate. Every finding is a deviation from the
   local baseline, not proof of malicious activity.
 
-Thresholds: `connection_burst` requires at least 4 sockets, at least 2 above the
-baseline maximum, and at least 2x the baseline average. `destination_churn`
-requires at least 3 new destinations in the latest sample. Port anomalies are
+Thresholds (defaults shown; override with the flags above): `connection_burst`
+requires at least `--burst-min-sockets` sockets, at least
+`--burst-min-above-max` above the baseline maximum, and at least `--burst-factor`
+times the baseline average. `destination_churn` requires at least `--churn-min`
+new destinations in the latest sample. Port anomalies are
 only reported when the baseline already observed destination ports for that
 process identity.
 

@@ -1,6 +1,6 @@
 [package]
 name = "netlens"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "Agent-friendly Linux network TUI: understandable, read-only-queryable network activity"
 license = "MIT"

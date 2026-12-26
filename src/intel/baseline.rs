@@ -30,6 +30,8 @@ pub struct ProcessBaseline {
     pub known_ports: Vec<u16>,
     /// UTC hours (0-23) with at least one observed sample.
     pub active_hours_utc: Vec<u8>,
+    /// UTC weekdays (0=Sunday .. 6=Saturday) with at least one observed sample.
+    pub active_days_utc: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -57,6 +59,7 @@ struct BaselineAcc {
     remotes: BTreeSet<String>,
     ports: BTreeSet<u16>,
     hours: BTreeSet<u8>,
+    days: BTreeSet<u8>,
     remotes_truncated: bool,
 }
 
@@ -74,6 +77,7 @@ pub fn baselines(
     let mut map: BTreeMap<ProcKey, BaselineAcc> = BTreeMap::new();
     for frame in &loaded.frames {
         let hour = utc_hour(frame.ts_ms);
+        let day = utc_weekday(frame.ts_ms);
         for p in &frame.procs {
             if !matches_selector(p.pid, p.start_time_ticks, &p.name, selector.as_ref()) {
                 continue;
@@ -92,6 +96,7 @@ pub fn baselines(
                 remotes: BTreeSet::new(),
                 ports: BTreeSet::new(),
                 hours: BTreeSet::new(),
+                days: BTreeSet::new(),
                 remotes_truncated: false,
             });
             acc.name = p.name.clone();
@@ -103,6 +108,7 @@ pub fn baselines(
             acc.latest_activity = p.activity;
             acc.peak_activity = acc.peak_activity.max(p.activity);
             acc.hours.insert(hour);
+            acc.days.insert(day);
             acc.remotes_truncated |= p.remotes_truncated != 0;
             for endpoint in endpoints_of(p) {
                 if let Some(port) = remote_port(endpoint) {
@@ -135,6 +141,7 @@ pub fn baselines(
                 remote_endpoints_truncated: truncated || a.remotes_truncated,
                 known_ports: a.ports.into_iter().collect(),
                 active_hours_utc: a.hours.into_iter().collect(),
+                active_days_utc: a.days.into_iter().collect(),
             }
         })
         .collect();
