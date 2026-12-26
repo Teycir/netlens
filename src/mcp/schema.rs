@@ -1,0 +1,233 @@
+use serde_json::{Value, json};
+
+fn read_only_annotations() -> Value {
+    json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    })
+}
+
+fn tool(name: &str, title: &str, description: &str, properties: Value) -> Value {
+    json!({
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "additionalProperties": false
+        },
+        "annotations": read_only_annotations()
+    })
+}
+
+fn since_property() -> Value {
+    json!({
+        "type": "string",
+        "description": "Time window such as 45s, 10m, 2h, or 1d. Default 10m; maximum 24h."
+    })
+}
+
+fn limit_property() -> Value {
+    json!({
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 500,
+        "description": "Maximum rows to return. Default 50."
+    })
+}
+
+fn process_property() -> Value {
+    json!({
+        "type": "string",
+        "description": "Process selector: name (case-insensitive), numeric PID, or exact identity pid@start_time_ticks."
+    })
+}
+
+fn min_samples_property() -> Value {
+    json!({
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10000,
+        "description": "Earlier samples required in the window before a process is evaluated. Default 6."
+    })
+}
+
+/// All MCP tool definitions.
+pub fn tools() -> Vec<Value> {
+    vec![
+        tool(
+            "netlens_status",
+            "NetLens status",
+            "Monitoring state, interface rates, socket totals, coverage, limits, permissions, and privacy facts.",
+            json!({ "since": since_property() }),
+        ),
+        tool(
+            "netlens_processes",
+            "NetLens processes",
+            "Processes ranked by connection activity score (not bytes), connections, pid, or name over a history window.",
+            json!({
+                "since": since_property(),
+                "sort_by": {
+                    "type": "string",
+                    "enum": ["activity", "traffic", "connections", "pid", "name"],
+                    "description": "Sort key. traffic is an alias for activity."
+                },
+                "limit": limit_property()
+            }),
+        ),
+        tool(
+            "netlens_connections",
+            "NetLens connections",
+            "Current sockets from the latest snapshot, with optional process, state, and protocol filters. Ambiguous sockets list bounded owner_candidates.",
+            json!({
+                "process": process_property(),
+                "state": {
+                    "type": "string",
+                    "description": "Kernel state such as established, syn_sent, listen, or unconnected (case-insensitive)."
+                },
+                "protocol": {
+                    "type": "string",
+                    "description": "Protocol such as tcp, tcp6, udp, or udp6."
+                },
+                "limit": limit_property()
+            }),
+        ),
+        tool(
+            "netlens_events",
+            "NetLens events",
+            "Explainable heuristic events in a window, with evidence, explanation, and confidence. Filter by kind, search text, or minimum severity.",
+            json!({
+                "since": since_property(),
+                "kind": {
+                    "type": "string",
+                    "description": "Event kind, for example repeated_connection_failure, traffic_spike, process_started_network_activity, or connection_behavior_change."
+                },
+                "search": {
+                    "type": "string",
+                    "description": "Case-insensitive text search across event title, explanation, kind, process, and evidence values."
+                },
+                "min_severity": {
+                    "type": "string",
+                    "enum": ["info", "notice", "attention"],
+                    "description": "Minimum severity to include."
+                },
+                "limit": limit_property()
+            }),
+        ),
+        tool(
+            "netlens_diagnose",
+            "NetLens diagnose",
+            "Evidence-oriented troubleshooting for connectivity, slow, or bandwidth topics. Returns observations, candidate explanations, limitations, and suggested checks. Never a confirmed cause.",
+            json!({
+                "topic": {
+                    "type": "string",
+                    "enum": ["connectivity", "slow", "bandwidth"],
+                    "description": "Troubleshooting topic."
+                },
+                "process": process_property(),
+                "since": since_property()
+            }),
+        ),
+        tool(
+            "netlens_baselines",
+            "NetLens baselines",
+            "Per-process connection baselines from stored history: known destinations, known ports, UTC active hours, socket and activity peaks, and baseline_ready.",
+            json!({
+                "since": since_property(),
+                "process": process_property(),
+                "min_samples": min_samples_property(),
+                "limit": limit_property()
+            }),
+        ),
+        tool(
+            "netlens_anomalies",
+            "NetLens anomalies",
+            "Evidence-backed deviations from per-process baselines: new_destination, port_anomaly, connection_burst, new_listener, and destination_churn. Unusual activity is not proof of malicious activity.",
+            json!({
+                "since": since_property(),
+                "process": process_property(),
+                "min_samples": min_samples_property(),
+                "limit": limit_property()
+            }),
+        ),
+        {
+            let mut t = tool(
+                "netlens_investigate",
+                "NetLens investigate",
+                "Combined read-only investigation of one process: resolved identity, recorded identities, baseline, anomalies, related events, limitations, and suggested checks.",
+                json!({
+                    "process": process_property(),
+                    "since": since_property(),
+                    "min_samples": min_samples_property(),
+                    "limit": limit_property()
+                }),
+            );
+            t["inputSchema"]["required"] = json!(["process"]);
+            t
+        },
+        {
+            let mut t = tool(
+                "netlens_compare",
+                "NetLens compare",
+                "Compare two adjacent history windows. Window A is the older period from since_a ago to since_b ago; window B is the recent period from since_b ago to now. Requires since_a greater than since_b.",
+                json!({
+                    "since_a": {
+                        "type": "string",
+                        "description": "Older window start such as 2h. Must be greater than since_b. Window A runs from since_a ago to since_b ago."
+                    },
+                    "since_b": {
+                        "type": "string",
+                        "description": "Recent window start such as 1h. Window B runs from since_b ago to now."
+                    },
+                    "limit": limit_property()
+                }),
+            );
+            t["inputSchema"]["required"] = json!(["since_a", "since_b"]);
+            t
+        },
+        tool(
+            "netlens_network_graph",
+            "NetLens network graph",
+            "Graph of process, parent, user, executable, namespace, remote endpoint, and port relationships from stored history. Returns bounded nodes and edges with evidence and limitations.",
+            json!({
+                "since": since_property(),
+                "process": process_property(),
+                "limit": limit_property()
+            }),
+        ),
+        tool(
+            "netlens_process_history",
+            "NetLens process history",
+            "Per-process history from stored frames: first/last seen, destinations, listener counts, deep attribution fields (parent, user, executable, fingerprint, namespace), and identity field changes.",
+            json!({
+                "since": since_property(),
+                "process": process_property(),
+                "limit": limit_property()
+            }),
+        ),
+        tool(
+            "netlens_export",
+            "NetLens export",
+            "Bounded export of stored frames and events as JSON or JSONL text. Redaction is on by default. Unredacted export requires redact=false and confirm_unredacted=true.",
+            json!({
+                "since": since_property(),
+                "format": {
+                    "type": "string",
+                    "enum": ["json", "jsonl"],
+                    "description": "Output format. Default json."
+                },
+                "redact": {
+                    "type": "boolean",
+                    "description": "Replace endpoints and URLs with redacted:<class>. Default true. Best-effort, not guaranteed anonymity."
+                },
+                "confirm_unredacted": {
+                    "type": "boolean",
+                    "description": "Must be true to allow redact=false. Unredacted output contains remote addresses, ports, PIDs, and process names."
+                }
+            }),
+        ),
+    ]
+}

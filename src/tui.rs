@@ -2,6 +2,7 @@
 //! the read-only query functions are reused for export and inspection.
 
 use crate::events;
+use crate::logging::Level;
 use crate::model::Frame as DataFrame;
 use crate::model::*;
 use crate::monitor::{MonitorConfig, MonitorCore};
@@ -99,12 +100,25 @@ impl App {
         let mut events = match store.try_read_events(now_ms() - 3_600_000) {
             Ok(ev) => ev,
             Err(e) => {
+                crate::log_event!(
+                    Level::Warn,
+                    "tui",
+                    "events read failed",
+                    "error" => e.to_string(),
+                );
                 eprintln!("netlens: events read error: {e}");
                 Vec::new()
             }
         };
         events::sort_newest_first(&mut events);
         events.truncate(MAX_TUI_EVENTS);
+        crate::log_event!(
+            Level::Debug,
+            "tui",
+            "interface initialized",
+            "events" => events.len(),
+            "pid" => std::process::id(),
+        );
         Self {
             core,
             tab: Tab::Overview,
@@ -232,13 +246,31 @@ impl App {
             store::write_private_file(&path, body.as_bytes())
         })();
         self.message = match res {
-            Ok(()) => format!(
-                "exported redacted bundle ({} frames, {} events) to {}",
-                bundle.frames.len(),
-                bundle.events.len(),
-                path.display()
-            ),
-            Err(e) => format!("export failed: {e}"),
+            Ok(()) => {
+                crate::log_event!(
+                    Level::Info,
+                    "tui",
+                    "redacted export written",
+                    "path" => path.display().to_string(),
+                    "frames" => bundle.frames.len(),
+                    "events" => bundle.events.len(),
+                );
+                format!(
+                    "exported redacted bundle ({} frames, {} events) to {}",
+                    bundle.frames.len(),
+                    bundle.events.len(),
+                    path.display()
+                )
+            }
+            Err(e) => {
+                crate::log_event!(
+                    Level::Warn,
+                    "tui",
+                    "redacted export failed",
+                    "error" => e.to_string(),
+                );
+                format!("export failed: {e}")
+            }
         };
     }
 
@@ -358,6 +390,12 @@ impl App {
                     self.clamp_selection();
                 }
                 Err(e) => {
+                    crate::log_event!(
+                        Level::Warn,
+                        "tui",
+                        "events reload failed",
+                        "error" => e.to_string(),
+                    );
                     self.message = format!("events read error: {e}");
                 }
             },

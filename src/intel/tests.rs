@@ -1,0 +1,227 @@
+use super::*;
+use crate::model::*;
+use crate::store::Store;
+
+fn tmpdir(name: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!(
+        "netlens-intel-{name}-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn pf(
+    pid: u32,
+    start: u64,
+    name: &str,
+    sockets: u32,
+    listening: u32,
+    remotes: &[&str],
+) -> ProcFrame {
+    ProcFrame {
+        pid,
+        start_time_ticks: start,
+        name: name.into(),
+        sockets,
+        established: sockets,
+        connecting: 0,
+        listening,
+        activity: sockets * 2,
+        remotes: remotes.iter().map(|s| s.to_string()).collect(),
+        connecting_remotes: vec![],
+        remotes_truncated: 0,
+        ..Default::default()
+    }
+}
+
+fn frame(ts_ms: i64, procs: Vec<ProcFrame>) -> Frame {
+    Frame {
+        ts_ms,
+        ifaces: vec![],
+        procs,
+        sockets_total: 0,
+        sockets_unattributed: 0,
+        sockets_ambiguous: 0,
+        pids_permission_denied: 0,
+    }
+}
+
+fn store_with(name: &str, frames: &[Frame]) -> (Store, std::path::PathBuf) {
+    let dir = tmpdir(name);
+    let store = Store::at(&dir);
+    for f in frames {
+        store.append_frame(f).unwrap();
+    }
+    (store, dir)
+}
+
+#[test]
+fn baselines_summarize_endpoints_ports_hours_and_readiness() {
+    let now = 10_000_000i64;
+    let proc = pf(10, 100, "python", 2, 1, &["10.0.0.5:443"]);
+    let frames: Vec<Frame> = (0..3)
+        .map(|i| frame(now - 6000 + i * 1000, vec![proc.clone()]))
+        .collect();
+    let (store, dir) = store_with("baseline", &frames);
+    let (_, data) = baselines(&store, 60, None, 2, 50, now + 1000);
+    assert_eq!(data.samples_in_window, 3);
+    assert_eq!(data.total_processes, 1);
+    let row = &data.processes[0];
+    assert_eq!(row.pid, 10);
+    assert_eq!(row.start_time_ticks, 100);
+    assert_eq!(row.samples_in_window, 3);
+    assert!(row.baseline_ready);
+    assert_eq!(row.known_remote_endpoints, vec!["10.0.0.5:443"]);
+    assert_eq!(row.known_ports, vec![443]);
+    assert_eq!(row.active_hours_utc.len(), 1);
+    assert_eq!(row.peak_sockets, 2);
+    let (_, strict) = baselines(&store, 60, None, 4, 50, now + 1000);
+    assert!(!strict.processes[0].baseline_ready);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anomalies_flag_new_destination_port_burst_listener_and_churn() {
+    let now = 20_000_000i64;
+    let base = pf(42, 500, "python", 1, 0, &["10.0.0.5:443"]);
+    let mut frames: Vec<Frame> = (0..6)
+        .map(|i| frame(now - 12_000 + i * 1000, vec![base.clone()]))
+        .collect();
+    let changed = pf(
+        42,
+        500,
+        "python",
+        6,
+        2,
+        &[
+            "10.0.0.5:443",
+            "203.0.113.10:8443",
+            "198.51.100.20:443",
+            "192.0.2.30:22",
+        ],
+    );
+    frames.push(frame(now, vec![changed]));
+    let (store, dir) = store_with("anomalies", &frames);
+    let (_, data) = anomalies(&store, 60, None, 6, 100, now + 1000);
+    assert_eq!(data.evaluated_processes, 1);
+    assert_eq!(data.processes_below_baseline, 0);
+    assert_eq!(data.total_anomalies, data.anomalies.len());
+    let kinds: Vec<&str> = data.anomalies.iter().map(|a| a.kind.as_str()).collect();
+    assert_eq!(kinds.iter().filter(|k| **k == "new_destination").count(), 3);
+    assert_eq!(kinds.iter().filter(|k| **k == "port_anomaly").count(), 2);
+    assert_eq!(
+        kinds.iter().filter(|k| **k == "destination_churn").count(),
+        1
+    );
+    assert_eq!(
+        kinds.iter().filter(|k| **k == "connection_burst").count(),
+        1
+    );
+    assert_eq!(kinds.iter().filter(|k| **k == "new_listener").count(), 1);
+    for a in &data.anomalies {
+        assert_eq!(a.confidence, "medium");
+        assert!(!a.limitations.is_empty());
+        assert!(!a.evidence.is_empty());
+    }
+    let port_values: Vec<String> = data
+        .anomalies
+        .iter()
+        .filter(|a| a.kind == "port_anomaly")
+        .flat_map(|a| a.evidence.iter())
+        .filter(|e| e.label == "destination_port")
+        .map(|e| e.value.clone())
+        .collect();
+    assert!(port_values.iter().any(|p| p == "8443"));
+    assert!(port_values.iter().any(|p| p == "22"));
+    assert!(!port_values.iter().any(|p| p == "443"));
+    assert!(
+        data.anomalies
+            .iter()
+            .filter(|a| a.kind == "new_destination")
+            .all(|a| !a.title.is_empty())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn insufficient_history_is_marked_and_skipped() {
+    let now = 30_000_000i64;
+    let base = pf(7, 70, "curl", 1, 0, &["10.0.0.1:443"]);
+    let changed = pf(7, 70, "curl", 5, 0, &["203.0.113.9:443"]);
+    let frames = vec![
+        frame(now - 3000, vec![base.clone()]),
+        frame(now - 2000, vec![base]),
+        frame(now, vec![changed]),
+    ];
+    let (store, dir) = store_with("insufficient", &frames);
+    let (_, data) = anomalies(&store, 60, None, 6, 100, now + 1000);
+    assert!(data.anomalies.is_empty());
+    assert_eq!(data.evaluated_processes, 0);
+    assert_eq!(data.processes_below_baseline, 1);
+    let (_, base_data) = baselines(&store, 60, None, 6, 50, now + 1000);
+    assert!(!base_data.processes[0].baseline_ready);
+    assert_eq!(base_data.processes[0].samples_in_window, 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn process_filters_and_recycled_pid_identities_stay_separate() {
+    let now = 40_000_000i64;
+    let old = pf(42, 100, "python", 1, 0, &["10.0.0.5:443"]);
+    let mut frames: Vec<Frame> = (0..6)
+        .map(|i| frame(now - 7000 + i * 1000, vec![old.clone()]))
+        .collect();
+    // Same PID, new start time: this is a different process identity.
+    let reused = pf(42, 200, "python", 4, 0, &["203.0.113.9:443"]);
+    frames.push(frame(now, vec![reused]));
+    let (store, dir) = store_with("identity", &frames);
+
+    let (_, all) = baselines(&store, 60, None, 6, 50, now + 1000);
+    assert_eq!(all.total_processes, 2);
+    let (_, exact) = baselines(&store, 60, Some("42@100"), 6, 50, now + 1000);
+    assert_eq!(exact.total_processes, 1);
+    assert_eq!(exact.processes[0].start_time_ticks, 100);
+
+    // The reused identity has no earlier baseline, so it is skipped.
+    let (_, a) = anomalies(&store, 60, Some("42@200"), 6, 100, now + 1000);
+    assert!(a.anomalies.is_empty());
+    assert_eq!(a.processes_below_baseline, 1);
+
+    let (_, by_name) = baselines(&store, 60, Some("PYTHON"), 6, 50, now + 1000);
+    assert_eq!(by_name.total_processes, 2);
+
+    let (_, limited) = baselines(&store, 60, None, 6, 1, now + 1000);
+    assert!(limited.truncated);
+    assert_eq!(limited.processes.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anomalies_are_sorted_and_limited() {
+    let now = 50_000_000i64;
+    let base = pf(42, 500, "python", 1, 0, &["10.0.0.5:443"]);
+    let mut frames: Vec<Frame> = (0..6)
+        .map(|i| frame(now - 12_000 + i * 1000, vec![base.clone()]))
+        .collect();
+    let changed = pf(
+        42,
+        500,
+        "python",
+        6,
+        2,
+        &["10.0.0.5:443", "203.0.113.10:8443", "198.51.100.20:443"],
+    );
+    frames.push(frame(now, vec![changed]));
+    let (store, dir) = store_with("limited", &frames);
+    let (_, data) = anomalies(&store, 60, None, 6, 2, now + 1000);
+    assert!(data.truncated);
+    assert_eq!(data.total_anomalies, data.total_anomalies);
+    assert_eq!(data.anomalies.len(), 2);
+    // Attention findings sort before notice findings; ties sort by kind.
+    assert_eq!(data.anomalies[0].kind, "connection_burst");
+    assert_eq!(data.anomalies[0].severity, Severity::Attention);
+    let _ = std::fs::remove_dir_all(&dir);
+}

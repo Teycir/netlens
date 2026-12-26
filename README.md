@@ -172,6 +172,18 @@ cargo test --all-targets     # unit + CLI integration + schema tests
 
 State directory resolution: `NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` > `$HOME/.local/state/netlens`. Files: `history.jsonl`, `events.jsonl`, `latest.json`, `monitor.json` (heartbeat).
 
+### Debug logging
+
+All commands accept global flags `--log-level` (`off|error|warn|info|debug`, default `warn`), `--log-format` (`text|json`), and `--log-file PATH`. Environment variables `NETLENS_LOG_LEVEL`, `NETLENS_LOG_FORMAT`, and `NETLENS_LOG_FILE` do the same; CLI flags win. Logs go to stderr by default, or append to the file with mode `0600`.
+
+```bash
+netlens --log-level debug status --json > status.json
+netlens monitor --log-level debug --log-file /tmp/netlens-debug.log
+NETLENS_LOG_FORMAT=json NETLENS_LOG_LEVEL=debug netlens events --since 5m 2>events.log
+```
+
+See [`docs/logging.md`](docs/logging.md) for levels, fields, and privacy notes.
+
 ---
 
 ## 🧰 Commands
@@ -296,6 +308,7 @@ query layer ── store reads ──▶ status / processes / connections / even
 | Module | Role |
 |---|---|
 | `collect` | `/proc` and `/proc/net` collectors, socket attribution, PID identity checks |
+| `logging` | Structured opt-in debug logs with levels, text/JSON, stderr or file |
 | `model` | Shared types, units, timestamps, JSON envelope |
 | `events` | Streaming heuristic detector; every event carries evidence |
 | `store` | Bounded JSONL store, atomic writes, heartbeat, trim logic, crash recovery |
@@ -332,13 +345,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.4.0  
-**Tests:** 113 passing (93 unit, 17 CLI integration, 3 schema conformance)  
+**Version:** v0.5.0  
+**Tests:** 116 passing (96 unit, 17 CLI integration, 3 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
-Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, and MCP protocol/tool handling.
+Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, MCP protocol/tool handling, and log formatting/filtering.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.4.0 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.5.0 as a release candidate for local use and testing.
 
 ---
 
@@ -347,6 +360,7 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 - [`docs/agent-interface.md`](docs/agent-interface.md) — JSON envelope, per-command shapes, exit codes, JSONL rules, and schema links.
 - [`docs/privacy.md`](docs/privacy.md) — collected fields, state files, redaction rules, and what is never collected.
 - [`docs/architecture.md`](docs/architecture.md) — modules, data flow, heuristics, bounds, and crash recovery.
+- [`docs/logging.md`](docs/logging.md) — log levels, formats, flags, environment variables, and privacy.
 - [`docs/roadmap.md`](docs/roadmap.md) — staged feature plan: intelligence layer, graph, investigations, and containers.
 - [`docs/mcp.md`](docs/mcp.md) — MCP server setup, tool list, arguments, and agent flow.
 - [`docs/schema/`](docs/schema/) — JSON Schemas for `netlens.query.v1` and `netlens.export.v1`.
@@ -356,6 +370,24 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 ## 📜 Changelog
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.5.0 — 2026-12-26
+
+**Added**
+- Structured opt-in debug logging: global flags `--log-level`, `--log-format`, and `--log-file`, plus `NETLENS_LOG_LEVEL`, `NETLENS_LOG_FORMAT`, and `NETLENS_LOG_FILE`.
+- Log levels `off`, `error`, `warn`, `info`, and `debug`; `text` or flat one-object-per-line `json` output; stderr or an owner-only append log file.
+- Logging in the CLI, monitor ticks and persistence errors, query loading and read errors, MCP tool calls and protocol errors, and TUI errors and exports.
+- `docs/logging.md` with controls, examples, fields, and privacy notes.
+
+**Changed**
+- Refactored shared helpers into `selector`, `endpoints`, `deep`, and `model::utc_hour`.
+- Split `intel`, `graph`, and `mcp` into focused modules while preserving public paths and JSON output.
+- Moved query redaction into `query/redaction.rs` and updated architecture documentation.
+- Package version is now 0.5.0.
+
+**Testing**
+- 116 tests passing: 96 unit, 17 CLI integration, 3 schema conformance.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.4.0 — 2026-12-26
 

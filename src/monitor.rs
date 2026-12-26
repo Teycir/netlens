@@ -3,6 +3,7 @@
 
 use crate::collect::collect_snapshot;
 use crate::events::Detector;
+use crate::logging::Level;
 use crate::model::*;
 use crate::store::*;
 use std::path::Path;
@@ -87,6 +88,16 @@ pub struct MonitorCore {
 
 impl MonitorCore {
     pub fn new(cfg: MonitorConfig, store: Store) -> Self {
+        crate::log_event!(
+            Level::Debug,
+            "monitor",
+            "collector initialized",
+            "state_dir" => store.dir.display().to_string(),
+            "interval_ms" => cfg.interval_ms,
+            "retention_s" => cfg.retention_s,
+            "max_bytes" => cfg.max_bytes,
+            "pid" => std::process::id(),
+        );
         Self {
             cfg,
             store,
@@ -105,6 +116,7 @@ impl MonitorCore {
 
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+        crate::log_event!(Level::Info, "monitor", "pause changed", "paused" => paused);
         let _ = self.write_heartbeat();
     }
 
@@ -123,6 +135,13 @@ impl MonitorCore {
         err: impl std::fmt::Display,
     ) {
         let msg = format!("{what}: {err}");
+        crate::log_event!(
+            Level::Error,
+            "monitor",
+            "persistence error",
+            "what" => what,
+            "error" => msg.clone(),
+        );
         self.persistence_failures = self.persistence_failures.saturating_add(1);
         self.last_persistence_error = Some(msg.clone());
         errors.push(msg);
@@ -217,6 +236,7 @@ impl MonitorCore {
     /// Collect one sample. When `persist` is false (paused), nothing is written
     /// to history or events and the heartbeat is still refreshed.
     pub fn tick(&mut self, persist: bool) -> Tick {
+        let tick_started = std::time::Instant::now();
         let ts = now_ms();
         let snapshot = collect_snapshot(ts);
         let frame = Frame::from(&snapshot);
@@ -224,8 +244,23 @@ impl MonitorCore {
         if !persist || self.paused {
             let mut errors = Vec::new();
             if let Err(e) = self.write_heartbeat() {
+                crate::log_event!(
+                    Level::Error,
+                    "monitor",
+                    "heartbeat write failed",
+                    "error" => e.to_string(),
+                );
                 errors.push(format!("heartbeat: {e}"));
             }
+            crate::log_event!(
+                Level::Debug,
+                "monitor",
+                "paused tick",
+                "persist" => persist,
+                "paused" => self.paused,
+                "duration_ms" => tick_started.elapsed().as_millis() as u64,
+                "errors" => errors.len(),
+            );
             return Tick {
                 snapshot,
                 frame,
@@ -362,6 +397,31 @@ impl MonitorCore {
             }
         }
 
+        if shed {
+            crate::log_event!(
+                Level::Warn,
+                "monitor",
+                "history budget exceeded; shedding frames",
+                "max_bytes" => self.cfg.max_bytes,
+                "persisted_ticks" => self.persisted_ticks,
+            );
+        }
+        crate::log_event!(
+            Level::Debug,
+            "monitor",
+            "tick complete",
+            "duration_ms" => tick_started.elapsed().as_millis() as u64,
+            "sockets" => snapshot.connections.len(),
+            "processes" => snapshot.processes.len(),
+            "connections_total" => snapshot.coverage.sockets_total,
+            "unattributed" => snapshot.coverage.sockets_unattributed,
+            "ambiguous" => snapshot.coverage.sockets_ambiguous,
+            "denied_pids" => snapshot.coverage.pids_permission_denied,
+            "events" => events.len(),
+            "shed" => shed,
+            "errors" => errors.len(),
+            "persisted_ticks" => self.persisted_ticks,
+        );
         Tick {
             snapshot,
             frame,

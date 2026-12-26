@@ -462,6 +462,15 @@ pub struct PrivacyInfo {
 }
 
 /// Small deterministic ISO-8601 UTC formatter (no chrono dependency).
+/// UTC hour (0-23) for an epoch-millisecond timestamp.
+pub fn utc_hour(ts_ms: i64) -> u8 {
+    ts_ms
+        .div_euclid(3_600_000)
+        .rem_euclid(24)
+        .try_into()
+        .unwrap_or(0)
+}
+
 pub fn iso_utc_from_ms(ts_ms: i64) -> String {
     let secs = ts_ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);

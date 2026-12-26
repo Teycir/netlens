@@ -2,22 +2,40 @@
 
 ```
 src/
-  main.rs      clap CLI: status, processes, connections, events, baselines, anomalies,
-               investigate, compare, network-graph, process-history, export, diagnose, mcp, monitor, tui
-  lib.rs       module wiring
-  model.rs     shared types: Frame, Snapshot, Connection, IfaceSample, ProcSample, Event, Envelope,
-               timestamp/byte formatting, severity, sort modes
-  collect.rs   /proc collectors: interfaces, sockets+inodes, FD->PID attribution, live Snapshot
-  events.rs    streaming Detector: repeated failures, traffic spikes, new process activity,
-               behaviour changes; every event carries evidence
-  store.rs     JSONL store in the state dir: append, bounded reads, trimming, heartbeat, monitor info
-  monitor.rs   MonitorCore: one tick = collect -> detector -> append frame/events -> trim -> heartbeat
-  query.rs     read-only query layer: status/processes/connections/events data, redaction, export
-  diagnose.rs  evidence-based observations + candidate explanations + limitations per topic
-  intel.rs     read-only baselines, anomalies, investigate, and compare from history frames
-  graph.rs     read-only network graph and process history from stored frames
-  mcp.rs       MCP stdio server exposing read-only query/intel/graph/diagnose tools
-  tui.rs       ratatui 0.30 + crossterm 0.29 interface
+  main.rs              clap CLI: status, processes, connections, events, baselines, anomalies,
+                       investigate, compare, network-graph, process-history, export, diagnose,
+                       mcp, monitor, tui
+  lib.rs               module wiring
+  logging.rs           opt-in structured logger: levels, text/JSON, stderr or file, log_event!
+  model.rs             shared types: Frame, Snapshot, Connection, IfaceSample, ProcSample, Event,
+                       Envelope, timestamp/byte formatting, severity, sort modes
+  selector.rs          shared process selector parsing and matching (name, PID, pid@start_time)
+  endpoints.rs         shared remote endpoint iteration and port extraction
+  deep.rs              shared DeepAttribution accumulator and merge for deep /proc fields
+  collect.rs           /proc collectors: interfaces, sockets+inodes, FD->PID attribution, live Snapshot
+  events.rs            streaming Detector: repeated failures, traffic spikes, new process activity,
+                       behaviour changes; every event carries evidence
+  store.rs             JSONL store in the state dir: append, bounded reads, trimming, heartbeat,
+                       monitor info
+  monitor.rs           MonitorCore: one tick = collect -> detector -> append frame/events -> trim ->
+                       heartbeat
+  query.rs             read-only query layer facade: status/processes/connections/events data,
+                       export; re-exports redaction
+  query/redaction.rs   best-effort endpoint/URL/frame/event redaction
+  diagnose.rs          evidence-based observations + candidate explanations + limitations per topic
+  intel.rs             read-only intelligence facade; re-exports baseline/anomaly/investigate/compare
+  intel/baseline.rs    per-process baselines from stored frames
+  intel/anomaly.rs     deviations from earlier samples for the same process identity
+  intel/investigate.rs combined single-process report
+  intel/compare.rs     differences between two adjacent windows
+  intel/tests.rs       intelligence-layer unit tests
+  graph.rs             read-only graph facade; re-exports network/history views
+  graph/network.rs     bounded relationship graph from stored frames
+  graph/history.rs     per-process history, deep fields, and identity changes
+  mcp.rs               MCP stdio server protocol, dispatch, and tests
+  mcp/schema.rs        MCP tool definitions and JSON input schemas
+  mcp/call.rs          MCP argument validation and dispatch into read-only layers
+  tui.rs               ratatui 0.30 + crossterm 0.29 interface
 ```
 
 ## Data flow
@@ -107,6 +125,19 @@ unattributed or be absent.
 - **Network namespaces**: `/proc/net` and socket attribution are limited to the
   namespace NetLens runs in; container/veth activity in other namespaces may be
   absent or unattributed.
+
+## Logging
+
+The `logging` module is a dependency-free structured logger. It supports
+`off`, `error`, `warn`, `info`, and `debug` levels, `text` and one-object-per-line
+`json` formats, and stderr or an owner-only append file. Global CLI flags
+`--log-level`, `--log-format`, and `--log-file` override `NETLENS_LOG_LEVEL`,
+`NETLENS_LOG_FORMAT`, and `NETLENS_LOG_FILE`. The default level is `warn`.
+Records carry a UTC millisecond timestamp, level, component, message, and
+fields. CLI, monitor, query loading, MCP tool calls, and TUI errors emit logs;
+fields are evaluated only when the level is enabled. Logs contain no packet
+payloads or destination lists, but debug command options can include process
+selectors and paths. See `docs/logging.md`.
 
 ## Bounds and safety
 
