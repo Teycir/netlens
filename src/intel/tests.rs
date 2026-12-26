@@ -123,9 +123,24 @@ fn anomalies_flag_new_destination_port_burst_listener_and_churn() {
     );
     assert_eq!(kinds.iter().filter(|k| **k == "new_listener").count(), 1);
     for a in &data.anomalies {
-        assert_eq!(a.confidence, "medium");
         assert!(!a.limitations.is_empty());
         assert!(!a.evidence.is_empty());
+    }
+    // Confidence now reflects baseline depth and deviation magnitude: with 6
+    // baseline samples and a single known endpoint, endpoint novelty is weak.
+    for a in data
+        .anomalies
+        .iter()
+        .filter(|a| a.kind == "new_destination" || a.kind == "port_anomaly")
+    {
+        assert_eq!(a.confidence, "low", "{} should be low", a.kind);
+    }
+    for a in data
+        .anomalies
+        .iter()
+        .filter(|a| a.kind == "destination_churn" || a.kind == "connection_burst")
+    {
+        assert_eq!(a.confidence, "medium", "{} should be medium", a.kind);
     }
     let port_values: Vec<String> = data
         .anomalies
@@ -402,5 +417,30 @@ fn timeline_process_filter_and_limit() {
     assert!(limited.truncated);
     assert_eq!(limited.entries.len(), 1);
     assert_eq!(limited.total_entries, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anomaly_confidence_rises_with_baseline_depth_and_magnitude() {
+    let now = 30_000_000i64;
+    let endpoints: Vec<String> = (1..=8).map(|i| format!("10.0.0.{i}:443")).collect();
+    let refs: Vec<&str> = endpoints.iter().map(String::as_str).collect();
+    let base = pf(77, 900, "curl", 2, 0, &refs);
+    let mut frames: Vec<Frame> = (0..15)
+        .map(|i| frame(now - 20_000 + i * 1000, vec![base.clone()]))
+        .collect();
+    let mut latest_eps = endpoints.clone();
+    latest_eps.push("203.0.113.99:444".into());
+    let latest_refs: Vec<&str> = latest_eps.iter().map(String::as_str).collect();
+    frames.push(frame(now, vec![pf(77, 900, "curl", 2, 0, &latest_refs)]));
+    let (store, dir) = store_with("confidence", &frames);
+    let (_, data) = anomalies(&store, 60, None, 6, 100, now + 1000);
+    let dest = data
+        .anomalies
+        .iter()
+        .find(|a| a.kind == "new_destination")
+        .expect("new_destination finding");
+    // 15 baseline samples and 8 known endpoints: deep baseline, clear novelty.
+    assert_eq!(dest.confidence, "high");
     let _ = std::fs::remove_dir_all(&dir);
 }

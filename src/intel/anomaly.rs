@@ -97,6 +97,89 @@ struct HistAcc {
     dest_truncated: bool,
 }
 
+/// Confidence tiers for anomaly findings. `"high"` | `"medium"` | `"low"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Confidence {
+    High,
+    Medium,
+    Low,
+}
+
+impl Confidence {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+        }
+    }
+}
+
+/// Derive finding confidence from baseline depth, deviation magnitude, and
+/// observation completeness. Truncated endpoint observations cap confidence
+/// at `low` because destination diffs may be unreliable. Otherwise the score
+/// is baseline sample tier (0..=2) plus deviation-strength tier (0..=2):
+/// 0..=1 low, 2..=3 medium, 4 high.
+fn anomaly_confidence(baseline_samples: u32, strength: f64, incomplete: bool) -> Confidence {
+    if incomplete {
+        return Confidence::Low;
+    }
+    let sample_tier = if baseline_samples >= 12 {
+        2
+    } else if baseline_samples >= 6 {
+        1
+    } else {
+        0
+    };
+    let s = strength.clamp(0.0, 1.0);
+    let strength_tier = if s >= 0.66 {
+        2
+    } else if s >= 0.33 {
+        1
+    } else {
+        0
+    };
+    match sample_tier + strength_tier {
+        0..=1 => Confidence::Low,
+        2..=3 => Confidence::Medium,
+        _ => Confidence::High,
+    }
+}
+
+/// Strength of a `destination_churn` deviation: count above the churn
+/// threshold, saturating at twice the threshold.
+fn churn_strength(count: usize, churn_min: usize) -> f64 {
+    (count as f64 / (churn_min.max(1) as f64 * 2.0)).min(1.0)
+}
+
+/// Strength of a single-endpoint deviation: grows with the size of the
+/// baseline endpoint/port set it deviates from, saturating at 8 known items.
+fn novelty_strength(known: usize) -> f64 {
+    (known as f64 / 8.0).min(1.0)
+}
+
+/// Strength of a `connection_burst`: sockets above twice the baseline maximum
+/// saturate at full strength.
+fn burst_strength(latest: u32, baseline_max: u32) -> f64 {
+    if baseline_max == 0 {
+        return 0.0;
+    }
+    let ratio = f64::from(latest) / f64::from(baseline_max);
+    ((ratio - 1.0) / 2.0).clamp(0.0, 1.0)
+}
+
+/// Strength of a `new_listener`: one extra listener is weak, three or more
+/// is strong.
+fn listener_strength(delta: u32) -> f64 {
+    if delta >= 3 {
+        1.0
+    } else if delta == 2 {
+        0.66
+    } else {
+        0.33
+    }
+}
+
 fn severity_rank(s: Severity) -> u8 {
     match s {
         Severity::Info => 0,
@@ -115,6 +198,7 @@ fn anomaly(
     title: String,
     explanation: String,
     evidence: Vec<EvidenceItem>,
+    confidence: Confidence,
     incomplete_observations: bool,
 ) -> Anomaly {
     let mut limitations = vec![
@@ -133,12 +217,7 @@ fn anomaly(
     Anomaly {
         kind: kind.into(),
         severity,
-        confidence: if incomplete_observations {
-            "low"
-        } else {
-            "medium"
-        }
-        .into(),
+        confidence: confidence.as_str().into(),
         pid: p.pid,
         start_time_ticks: p.start_time_ticks,
         process: p.name.clone(),
@@ -283,6 +362,11 @@ pub fn anomalies_with_thresholds(
                         }
                         ev
                     },
+                    anomaly_confidence(
+                        acc.samples,
+                        churn_strength(new_destinations.len(), thresholds.churn_min_destinations),
+                        incomplete,
+                    ),
                     incomplete,
                 ));
             }
@@ -314,6 +398,11 @@ pub fn anomalies_with_thresholds(
                             value: acc.remotes.len().to_string(),
                         },
                     ],
+                    anomaly_confidence(
+                        acc.samples,
+                        novelty_strength(acc.remotes.len()),
+                        incomplete,
+                    ),
                     incomplete,
                 ));
             }
@@ -359,6 +448,11 @@ pub fn anomalies_with_thresholds(
                                 value: acc.ports.len().to_string(),
                             },
                         ],
+                        anomaly_confidence(
+                            acc.samples,
+                            novelty_strength(acc.ports.len()),
+                            incomplete,
+                        ),
                         incomplete,
                     ));
                 }
@@ -404,6 +498,11 @@ pub fn anomalies_with_thresholds(
                             value: acc.samples.to_string(),
                         },
                     ],
+                    anomaly_confidence(
+                        acc.samples,
+                        burst_strength(p.sockets, acc.sockets_max),
+                        false,
+                    ),
                     false,
                 ));
             }
@@ -436,6 +535,11 @@ pub fn anomalies_with_thresholds(
                             value: acc.samples.to_string(),
                         },
                     ],
+                    anomaly_confidence(
+                        acc.samples,
+                        listener_strength(p.listening - acc.listening_max),
+                        false,
+                    ),
                     false,
                 ));
             }

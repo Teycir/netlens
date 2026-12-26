@@ -348,13 +348,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.10.0  
-**Tests:** 131 passing (107 unit, 20 CLI integration, 4 schema conformance)  
+**Version:** v0.10.1  
+**Tests:** 132 passing (108 unit, 20 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
 Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, timeline reconstruction, MCP protocol/tool handling, and log formatting/filtering.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.10.0 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.10.1 as a release candidate for local use and testing.
 
 ---
 
@@ -373,6 +373,15 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 ## 📜 Changelog
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.10.1 — 2026-12-26
+
+**Changed**
+- Anomaly `confidence` is no longer flat: it derives from baseline depth (earlier sample count), deviation magnitude (per-kind strength such as burst ratio or baseline set size), and observation completeness. Truncated endpoint observations still cap destination findings at `low`. Findings on thin baselines now report `low` instead of `medium`.
+
+**Testing**
+- 132 tests passing: 108 unit, 20 CLI integration, 4 schema conformance.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.10.0 — 2026-12-26
 

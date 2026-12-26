@@ -704,7 +704,12 @@ fn baselines_and_anomalies_commands_report_evidence() {
         assert!(kinds.contains(&kind), "missing {kind}: {kinds:?}");
     }
     for anomaly in list {
-        assert_eq!(anomaly["confidence"], "medium");
+        let kind = anomaly["kind"].as_str().unwrap();
+        let expected = match kind {
+            "new_destination" | "port_anomaly" => "low",
+            _ => "medium",
+        };
+        assert_eq!(anomaly["confidence"], expected, "kind {kind}");
         assert!(!anomaly["evidence"].as_array().unwrap().is_empty());
         assert!(!anomaly["limitations"].as_array().unwrap().is_empty());
     }

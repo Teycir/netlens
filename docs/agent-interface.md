@@ -147,11 +147,14 @@ skipped and counted in `processes_below_baseline`.
 - `kind`: `new_destination` | `port_anomaly` | `connection_burst` |
   `new_listener` | `destination_churn`
 - `severity`: `info` | `notice` | `attention`; `confidence`: `high` | `medium` | `low`.
-  Severity and confidence are separate. Destination-based findings
-  (`new_destination`, `port_anomaly`, `destination_churn`) drop to `low`
-  confidence and gain a truncation limitation when endpoint observations were
-  capped in the window. Every finding is a deviation from the
-  local baseline, not proof of malicious activity.
+  Severity and confidence are separate. Confidence combines three signals:
+  baseline depth (earlier sample count), deviation magnitude (per-kind
+  strength, e.g. burst ratio or baseline set size), and observation
+  completeness. Destination-based findings (`new_destination`, `port_anomaly`,
+  `destination_churn`) drop to `low` confidence and gain a truncation
+  limitation when endpoint observations were capped in the window. Every
+  finding is a deviation from the local baseline, not proof of malicious
+  activity.
 
 Thresholds (defaults shown; override with the flags above): `connection_burst`
 requires at least `--burst-min-sockets` sockets, at least
