@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 /// Maximum distinct remote endpoints kept per process (bounds output size).
 pub const MAX_REMOTES_PER_PROCESS: usize = 32;
@@ -16,6 +18,15 @@ pub const MAX_PIDS_PER_SAMPLE: usize = 8192;
 pub const MAX_OWNER_CANDIDATES: usize = 32;
 /// Maximum PIDs listed inline in the ambiguity reason string.
 const MAX_REASON_PIDS: usize = 8;
+/// Maximum stored executable path characters.
+const MAX_EXE_PATH_CHARS: usize = 512;
+/// Maximum executable size hashed for a fingerprint (4 MiB).
+const MAX_EXE_HASH_BYTES: u64 = 4 * 1024 * 1024;
+/// Bound the in-process executable hash cache.
+const MAX_HASH_CACHE_ENTRIES: usize = 256;
+
+type HashKey = (String, u64, u64, i64, i64, u64);
+static HASH_CACHE: OnceLock<Mutex<HashMap<HashKey, String>>> = OnceLock::new();
 
 /// Raw record parsed from `/proc/net/{tcp,tcp6,udp,udp6}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,6 +212,130 @@ pub(crate) fn process_start_time(pid: u32) -> u64 {
         .ok()
         .and_then(|s| parse_start_time_stat(&s))
         .unwrap_or(0)
+}
+
+/// Parse field 4 (ppid) from `/proc/<pid>/stat`.
+pub fn parse_ppid_stat(stat: &str) -> Option<u32> {
+    let idx = stat.rfind(')')?;
+    stat[idx + 1..].split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Parse the real UID from `/proc/<pid>/status`.
+pub fn parse_uid_status(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find(|l| l.starts_with("Uid:"))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|v| v.parse().ok())
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        s.chars().take(max).collect()
+    }
+}
+
+fn read_passwd_users() -> HashMap<u32, String> {
+    fs::read_to_string("/etc/passwd")
+        .map(|content| {
+            content
+                .lines()
+                .filter_map(|line| {
+                    let mut fields = line.split(':');
+                    let name = fields.next()?;
+                    let _password = fields.next()?;
+                    let uid = fields.next()?.parse::<u32>().ok()?;
+                    (!name.is_empty()).then(|| (uid, name.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn executable_hash(path: &Path, meta: &fs::Metadata) -> Option<String> {
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_EXE_HASH_BYTES {
+        return None;
+    }
+    let key = (
+        path.to_string_lossy().to_string(),
+        meta.ino(),
+        meta.dev(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.len(),
+    );
+    let cache = HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(value) = guard.get(&key)
+    {
+        return Some(value.clone());
+    }
+    let bytes = fs::read(path).ok()?;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let value = format!("fnv1a64:{hash:016x}");
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_HASH_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, value.clone());
+    }
+    Some(value)
+}
+
+#[derive(Default)]
+struct DeepProc {
+    ppid: Option<u32>,
+    uid: Option<u32>,
+    user: Option<String>,
+    exe: Option<String>,
+    exe_inode: Option<u64>,
+    exe_device: Option<u64>,
+    exe_hash: Option<String>,
+    net_ns: Option<String>,
+}
+
+fn deep_proc(pid: u32, expected_start: u64, users: &HashMap<u32, String>) -> DeepProc {
+    let base = format!("/proc/{pid}");
+    let stat = fs::read_to_string(format!("{base}/stat")).ok();
+    let ppid = stat.as_deref().and_then(parse_ppid_stat);
+    let uid = fs::read_to_string(format!("{base}/status"))
+        .ok()
+        .and_then(|s| parse_uid_status(&s))
+        .or_else(|| fs::metadata(&base).ok().map(|m| m.uid()));
+    let user = uid.and_then(|u| users.get(&u).cloned());
+    let exe_path = fs::read_link(format!("{base}/exe")).ok();
+    let exe = exe_path
+        .as_ref()
+        .map(|p| truncate_chars(&p.to_string_lossy(), MAX_EXE_PATH_CHARS));
+    let meta = exe_path
+        .as_ref()
+        .and_then(|p| fs::metadata(p).ok())
+        .or_else(|| fs::metadata(format!("{base}/exe")).ok());
+    let hash_path = exe_path.unwrap_or_else(|| Path::new(&format!("{base}/exe")).to_path_buf());
+    let exe_hash = meta.as_ref().and_then(|m| executable_hash(&hash_path, m));
+    let (exe_inode, exe_device) = meta.map_or((None, None), |m| (Some(m.ino()), Some(m.dev())));
+    let net_ns = fs::read_link(format!("{base}/ns/net"))
+        .ok()
+        .map(|p| truncate_chars(&p.to_string_lossy(), 64));
+    if expected_start != 0 && process_start_time(pid) != expected_start {
+        return DeepProc::default();
+    }
+    DeepProc {
+        ppid,
+        uid,
+        user,
+        exe,
+        exe_inode,
+        exe_device,
+        exe_hash,
+        net_ns,
+    }
 }
 
 fn add_owner(
@@ -478,11 +613,13 @@ fn build_snapshot(
         });
     }
 
+    let users = read_passwd_users();
     let mut processes = Vec::with_capacity(aggs.len());
     for ((pid, _start), a) in aggs {
         let mut truncated = false;
         let remotes = capped_keys(a.remotes, &mut truncated);
         let connecting_remotes = capped_keys(a.connecting_remotes, &mut truncated);
+        let deep = deep_proc(pid, a.start_time_ticks, &users);
         processes.push(ProcInfo {
             pid,
             start_time_ticks: a.start_time_ticks,
@@ -495,6 +632,14 @@ fn build_snapshot(
             remotes,
             connecting_remotes,
             remotes_truncated: truncated,
+            ppid: deep.ppid,
+            uid: deep.uid,
+            user: deep.user,
+            exe: deep.exe,
+            exe_inode: deep.exe_inode,
+            exe_device: deep.exe_device,
+            exe_hash: deep.exe_hash,
+            net_ns: deep.net_ns,
         });
     }
     processes.sort_by(|x, y| {
@@ -615,6 +760,34 @@ mod tests {
         assert_eq!(v[1].name, "eth0");
         assert_eq!(v[1].rx_bytes, 500);
         assert_eq!(v[1].tx_bytes, 700);
+    }
+
+    #[test]
+    fn parses_ppid_uid_and_bounds_executable_paths() {
+        let stat = "123 (odd ) name) S 7 1 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 424242 0 0";
+        assert_eq!(parse_ppid_stat(stat), Some(7));
+        assert_eq!(parse_ppid_stat("malformed"), None);
+        let status = "Name:\tpython\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\n";
+        assert_eq!(parse_uid_status(status), Some(1000));
+        assert_eq!(parse_uid_status("Name:\tpython\n"), None);
+        let long = "x".repeat(MAX_EXE_PATH_CHARS + 20);
+        assert_eq!(
+            truncate_chars(&long, MAX_EXE_PATH_CHARS).chars().count(),
+            MAX_EXE_PATH_CHARS
+        );
+    }
+
+    #[test]
+    fn deep_proc_reads_own_optional_attribution() {
+        let pid = std::process::id();
+        let start = process_start_time(pid);
+        let users = read_passwd_users();
+        let deep = deep_proc(pid, start, &users);
+        assert!(deep.ppid.is_some());
+        assert!(deep.uid.is_some());
+        assert!(deep.exe.is_some());
+        assert!(deep.net_ns.is_some());
+        assert!(deep.exe_inode.is_some());
     }
 
     #[test]

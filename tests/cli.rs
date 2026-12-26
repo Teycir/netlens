@@ -618,6 +618,7 @@ fn baselines_and_anomalies_commands_report_evidence() {
         remotes: vec!["10.0.0.5:443".into()],
         connecting_remotes: vec![],
         remotes_truncated: 0,
+        ..Default::default()
     };
     for i in 0..6 {
         let mut f = empty_frame(now - 12_000 + i * 1000);
@@ -641,6 +642,7 @@ fn baselines_and_anomalies_commands_report_evidence() {
         ],
         connecting_remotes: vec![],
         remotes_truncated: 0,
+        ..Default::default()
     };
     let mut latest = empty_frame(now);
     latest.procs = vec![changed];
@@ -719,6 +721,7 @@ fn investigate_and_compare_commands_report_evidence() {
         remotes: vec!["10.0.0.5:443".into()],
         connecting_remotes: vec![],
         remotes_truncated: 0,
+        ..Default::default()
     };
     let changed = ProcFrame {
         pid: 4242,
@@ -732,6 +735,7 @@ fn investigate_and_compare_commands_report_evidence() {
         remotes: vec!["10.0.0.5:443".into(), "203.0.113.9:8443".into()],
         connecting_remotes: vec![],
         remotes_truncated: 0,
+        ..Default::default()
     };
     for (offset, proc) in [
         (-40_000, base.clone()),
@@ -803,6 +807,141 @@ fn investigate_and_compare_commands_report_evidence() {
 }
 
 #[test]
+fn deep_attribution_graph_and_history_commands_report_evidence() {
+    let tmp = TempDir::new("graph");
+    let state = tmp.path();
+    let store = Store::at(state);
+    let now = now_ms();
+    let identity = ProcFrame {
+        pid: 4242,
+        start_time_ticks: 77,
+        name: "python".into(),
+        sockets: 3,
+        established: 3,
+        connecting: 0,
+        listening: 1,
+        activity: 6,
+        remotes: vec!["10.0.0.5:443".into(), "203.0.113.9:8443".into()],
+        connecting_remotes: vec![],
+        remotes_truncated: 0,
+        ppid: Some(1),
+        uid: Some(1000),
+        user: Some("alice".into()),
+        exe: Some("/usr/bin/python3".into()),
+        exe_inode: Some(11),
+        exe_device: Some(22),
+        exe_hash: Some("fnv1a64:aaaa".into()),
+        net_ns: Some("net:[4026531840]".into()),
+    };
+    let mut changed = identity.clone();
+    changed.exe_inode = Some(12);
+    changed.exe_hash = Some("fnv1a64:bbbb".into());
+    let unrelated = ProcFrame {
+        pid: 5000,
+        start_time_ticks: 99,
+        name: "curl".into(),
+        sockets: 1,
+        established: 1,
+        activity: 2,
+        remotes: vec!["198.51.100.1:80".into()],
+        ..Default::default()
+    };
+    let mut first = empty_frame(now - 5000);
+    first.procs = vec![identity];
+    let mut second = empty_frame(now);
+    second.procs = vec![changed, unrelated];
+    store.append_frame(&first).unwrap();
+    store.append_frame(&second).unwrap();
+    drop(store);
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "process-history",
+            "--since",
+            "60s",
+            "--process",
+            "4242@77",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let hist = json_of(&stdout);
+    assert_eq!(hist["command"], "process_history");
+    assert_eq!(hist["data"]["total_processes"], 1);
+    let row = &hist["data"]["processes"][0];
+    assert_eq!(row["pid"], 4242);
+    assert_eq!(row["ppid"], 1);
+    assert_eq!(row["user"], "alice");
+    assert_eq!(row["exe_hash"], "fnv1a64:bbbb");
+    assert_eq!(row["exe_fingerprint_changed"], true);
+    assert_eq!(row["listening_seen"], true);
+    assert_eq!(row["max_listening"], 1);
+    let destinations = row["destinations"].as_array().unwrap();
+    assert!(destinations.contains(&json!("10.0.0.5:443")));
+    assert!(destinations.contains(&json!("203.0.113.9:8443")));
+    let changes = row["identity_changes"].as_array().unwrap();
+    assert!(changes.iter().any(|c| c["field"] == "exe_inode"));
+    assert!(changes.iter().any(|c| c["field"] == "exe_hash"));
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "network-graph",
+            "--since",
+            "60s",
+            "--process",
+            "4242@77",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let graph = json_of(&stdout);
+    assert_eq!(graph["command"], "network_graph");
+    assert_eq!(graph["data"]["total_processes"], 1);
+    assert_eq!(graph["data"]["processes_included"], 1);
+    let nodes = graph["data"]["nodes"].as_array().unwrap();
+    for kind in [
+        "process",
+        "parent_process",
+        "user",
+        "executable",
+        "namespace",
+        "endpoint",
+        "port",
+    ] {
+        assert!(
+            nodes.iter().any(|n| n["kind"] == kind),
+            "missing node kind {kind}"
+        );
+    }
+    let proc_node = nodes.iter().find(|n| n["kind"] == "process").unwrap();
+    assert_eq!(proc_node["exe_hash"], "fnv1a64:bbbb");
+    assert_eq!(proc_node["user"], "alice");
+    assert_eq!(proc_node["net_ns"], "net:[4026531840]");
+    assert!(nodes.iter().any(|n| n["id"] == "endpoint:203.0.113.9:8443"));
+    assert!(nodes.iter().any(|n| n["id"] == "port:8443"));
+    assert!(
+        !nodes.iter().any(|n| n["id"] == "endpoint:198.51.100.1:80"),
+        "process filter must exclude unrelated process endpoints"
+    );
+    let edges = graph["data"]["edges"].as_array().unwrap();
+    for relation in [
+        "has_parent",
+        "runs_as",
+        "executes",
+        "in_namespace",
+        "connects_to",
+        "uses_port",
+    ] {
+        assert!(
+            edges.iter().any(|e| e["relation"] == relation),
+            "missing edge relation {relation}"
+        );
+    }
+}
+
+#[test]
 fn mcp_stdio_server_exposes_tools_and_returns_json() {
     let tmp = TempDir::new("mcp");
     let state = tmp.path().join("state-not-created");
@@ -871,6 +1010,8 @@ fn mcp_stdio_server_exposes_tools_and_returns_json() {
         "netlens_anomalies",
         "netlens_investigate",
         "netlens_compare",
+        "netlens_network_graph",
+        "netlens_process_history",
         "netlens_export",
     ] {
         assert!(names.contains(&expected), "missing {expected}: {names:?}");

@@ -29,15 +29,15 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] `compare --since-a ... --since-b ...`: show what changed between two windows.
 - [ ] More baseline time buckets and configurable thresholds.
 
-## Deep attribution and graph (next)
+## Deep attribution and graph (released)
 
-- [ ] Collect parent PID, UID/user name, executable path, and network namespace from `/proc` (read-only).
-- [ ] `network_graph`: process, parent, executable, user, remote endpoint, port, and namespace relationships.
-- [ ] `process_history`: first seen, last seen, destinations, listeners, and identity changes.
-- [ ] Executable fingerprint (inode, device, optional hash when readable) to spot binary changes.
-- [ ] Keep new fields optional so older history files still load.
+- [x] Collect parent PID, UID/user name, executable path, and network namespace from `/proc` (read-only).
+- [x] `network-graph` (`network_graph`): process, parent, executable, user, remote endpoint, port, and namespace relationships.
+- [x] `process-history` (`process_history`): first seen, last seen, destinations, listeners, and identity changes.
+- [x] Executable fingerprint (inode, device, optional FNV-1a hash when readable) to spot binary changes.
+- [x] Keep new fields optional so older history files still load.
 
-## Investigation exports and agent access
+## Investigation exports and agent access (next)
 
 - [ ] `explain`: plain-language evidence summary for one process or finding.
 - [ ] `trace`: follow a process identity and its parent chain across the selected window.

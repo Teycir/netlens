@@ -413,6 +413,7 @@ mod tests {
                 vec![]
             },
             remotes_truncated: 0,
+            ..Default::default()
         }
     }
 

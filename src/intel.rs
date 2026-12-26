@@ -31,13 +31,13 @@ pub fn effective_min_samples(value: Option<u32>) -> u32 {
         .clamp(1, MAX_MIN_BASELINE_SAMPLES)
 }
 
-enum Selector {
+pub(crate) enum Selector {
     PidStart(u32, u64),
     Pid(u32),
     Name(String),
 }
 
-fn parse_selector(filter: Option<&str>) -> Option<Selector> {
+pub(crate) fn parse_selector(filter: Option<&str>) -> Option<Selector> {
     let filter = filter?.trim();
     if filter.is_empty() {
         return None;
@@ -53,7 +53,7 @@ fn parse_selector(filter: Option<&str>) -> Option<Selector> {
     Some(Selector::Name(filter.to_string()))
 }
 
-fn matches_selector(pid: u32, start: u64, name: &str, sel: Option<&Selector>) -> bool {
+pub(crate) fn matches_selector(pid: u32, start: u64, name: &str, sel: Option<&Selector>) -> bool {
     match sel {
         None => true,
         Some(Selector::PidStart(p, s)) => pid == *p && start == *s,
@@ -71,7 +71,7 @@ fn hour_utc(ts_ms: i64) -> u8 {
 }
 
 /// Extract the destination port from `addr:port` or `[v6]:port`.
-fn remote_port(endpoint: &str) -> Option<u16> {
+pub(crate) fn remote_port(endpoint: &str) -> Option<u16> {
     if let Some(rest) = endpoint.strip_prefix('[') {
         let (_, port) = rest.split_once("]:")?;
         port.parse::<u16>().ok()
@@ -81,7 +81,7 @@ fn remote_port(endpoint: &str) -> Option<u16> {
     }
 }
 
-fn endpoints_of(p: &ProcFrame) -> impl Iterator<Item = &String> {
+pub(crate) fn endpoints_of(p: &ProcFrame) -> impl Iterator<Item = &String> {
     p.remotes.iter().chain(p.connecting_remotes.iter())
 }
 
@@ -1081,6 +1081,7 @@ mod tests {
             remotes: remotes.iter().map(|s| s.to_string()).collect(),
             connecting_remotes: vec![],
             remotes_truncated: 0,
+            ..Default::default()
         }
     }
 

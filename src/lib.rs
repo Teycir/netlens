@@ -9,12 +9,14 @@
 //! * `query`    — read-only query layer for agents: bounded, envelope-wrapped
 //! * `diagnose` — evidence-oriented troubleshooting summaries
 //! * `intel`    — read-only baselines and anomaly findings from stored history
+//! * `graph`    — read-only network graph and process history from stored frames
 //! * `mcp`      — Model Context Protocol server exposing read-only tools over stdio
 //! * `tui`      — interactive terminal UI
 
 pub mod collect;
 pub mod diagnose;
 pub mod events;
+pub mod graph;
 pub mod intel;
 pub mod mcp;
 pub mod model;

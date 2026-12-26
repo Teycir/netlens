@@ -1308,6 +1308,7 @@ mod tests {
                 remotes: vec!["203.0.113.9:443".into(), "10.0.0.2:22".into()],
                 connecting_remotes: vec![],
                 remotes_truncated: 0,
+                ..Default::default()
             }],
             sockets_total: 1,
             sockets_unattributed: 0,
@@ -1596,6 +1597,7 @@ mod tests {
                         remotes: vec![],
                         connecting_remotes: vec![],
                         remotes_truncated: 0,
+                        ..Default::default()
                     }],
                     sockets_total: 1,
                     sockets_unattributed: 0,

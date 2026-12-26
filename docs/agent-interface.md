@@ -182,6 +182,44 @@ B is `[since_b ago, now]`. `--since-a` must be greater than `--since-b`.
   and 16 ports; `peak_*_delta` is B minus A. Differences are local observations,
   not proof of a cause or malicious activity.
 
+## `network-graph --json` → `data`
+
+CLI aliases: `network-graph`, `network_graph`. Query args: `--since`
+(default 10m), `--process` (optional selector), `--limit` (default 50, max 500
+process identities).
+
+- `window_s`, `samples_in_window`, `total_processes`, `processes_included`,
+  `nodes[]`, `edges[]`, `truncated`, `limitations[]`, `note`
+- `nodes[]`: `{ id, kind, label, pid, ppid, start_time_ticks, uid, user, exe,
+  exe_inode, exe_device, exe_hash, net_ns }` with nulls where unavailable
+- Node kinds: `process` | `parent_process` | `user` | `executable` |
+  `namespace` | `endpoint` | `port`
+- `edges[]`: `{ source, target, relation, evidence[{label,value}] }`
+- Relations: `has_parent`, `runs_as`, `executes`, `in_namespace`,
+  `connects_to`, `uses_port`
+- Caps: 2000 nodes, 4000 edges, 32 endpoints per process; `truncated` marks a cap.
+  Parent identity is PID only; parent names resolve from processes in the window.
+
+## `process-history --json` → `data`
+
+CLI aliases: `process-history`, `process_history`. Same args as
+`network-graph`.
+
+- `window_s`, `samples_in_window`, `total_processes`, `processes[]`,
+  `truncated`, `limitations[]`, `note`
+- `processes[]`: `{ pid, start_time_ticks, name, first_seen, last_seen,
+  samples_in_window, latest_activity, peak_activity, latest_sockets,
+  peak_sockets, latest_listening, max_listening, listening_seen,
+  destinations[], destinations_truncated, active_hours_utc[], ppid, uid, user,
+  exe, exe_inode, exe_device, exe_hash, net_ns, exe_fingerprint_changed,
+  identity_changes[], identity_changes_truncated }`
+- `identity_changes[]`: `{ field, from, to, observed_at }`. Tracked fields:
+  `name`, `ppid`, `uid`, `user`, `exe`, `exe_inode`, `exe_device`, `exe_hash`,
+  `net_ns`. Missing values do not count as changes. Executable fingerprint
+  change means inode, device, or hash changed within one identity.
+- Destinations cap at 32; identity changes cap at 32; old history frames without
+  deep fields still load and show nulls.
+
 ## `diagnose --json` → `data`
 
 - `topic`: `connectivity` | `slow` | `bandwidth`

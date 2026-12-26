@@ -92,6 +92,7 @@ NetLens does not guess. When a socket cannot be attributed to one process, it sa
 - ⚡ **Explainable events** — repeated connection failures, traffic spikes, new process activity, behaviour changes. Every event carries its evidence.
 - 📈 **Baselines and anomalies** — per-process known destinations, ports, active hours, socket peaks, and deviations such as new destinations, new ports, connection bursts, new listeners, and destination churn.
 - 🧩 **Investigation and comparison** — `investigate` combines identity, baseline, anomalies, events, limits, and suggested checks for one process. `compare` shows what changed between two adjacent windows.
+- 🕸️ **Deep attribution and graph** — optional parent PID, UID/user, executable path and fingerprint, and network namespace. `network-graph` maps relationships; `process-history` lists first/last seen, destinations, listener counts, and identity changes.
 - 🩺 **Evidence-oriented diagnostics** — `diagnose` returns observations, candidate explanations, limitations, and suggested checks. It never claims a confirmed cause.
 - 🤖 **Agent-friendly JSON** — one envelope on every query, stable `schema_version`, and published JSON Schemas.
 - 🔌 **MCP server** — `netlens mcp` exposes every read-only feature as an MCP tool over stdio for AI agents.
@@ -149,6 +150,8 @@ cargo test --all-targets     # unit + CLI integration + schema tests
 ./target/release/netlens diagnose --topic connectivity --process chrome
 ./target/release/netlens investigate --process chrome
 ./target/release/netlens compare --since-a 2h --since-b 1h
+./target/release/netlens network-graph --process chrome
+./target/release/netlens process-history --process chrome
 
 # Select an exact process identity after PID reuse
 ./target/release/netlens diagnose --topic connectivity --process 1234@567890
@@ -183,6 +186,8 @@ State directory resolution: `NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` > `$
 | `anomalies` | no | Evidence-backed deviations from per-process baselines |
 | `investigate` | no | One process: identity, baseline, anomalies, related events, limits, suggested checks |
 | `compare` | no | Compare two adjacent windows: A from `--since-a` to `--since-b`, B from `--since-b` to now |
+| `network-graph` | no | Graph of process, parent, user, executable, namespace, endpoint, and port relationships |
+| `process-history` | no | Per-process first/last seen, destinations, listener counts, deep fields, identity changes |
 | `export` | only when `--out` is given | JSON or JSONL bundle; bounded frames and events; `--redact` or `--yes` |
 | `mcp` | no | MCP server over stdio; exposes all read-only queries as tools |
 | `diagnose` | no | `--topic connectivity|slow|bandwidth`; `--process <name|pid|pid@start_time_ticks>` |
@@ -196,6 +201,7 @@ All query commands accept `--json` and print **JSON to stdout, diagnostics to st
 - `--since`: duration suffix (`45s`, `10m`, `2h`, `1d`) or epoch seconds. Default window 600s, maximum 86,400s (24h); exceeding it is an error.
 - `--limit`: default 50, clamped to 1..500 for queries; export allows up to 5,000 frames and 2,000 events.
 - `compare`: requires `--since-a` greater than `--since-b` and both within the 24h maximum. Each change lists new destinations, new ports, and peak deltas.
+- `network-graph`: caps output at 2000 nodes and 4000 edges, 32 endpoints per process, and uses `--limit` for process identities (default 50, max 500).
 - `monitor` defaults: interval 2000 ms, retention 3600s, per-file cap 8 MiB. Valid bounds: interval 250 ms–1 h, retention 1–86400 s, cap 1 KiB–1 GiB.
 - History and events are each capped per file. The collector trims older records before appending so successful collector operations under the single-writer model do not exceed the cap. Records larger than the cap are skipped and `limited` is reported.
 
@@ -326,13 +332,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.3.0  
-**Tests:** 110 passing (91 unit, 16 CLI integration, 3 schema conformance)  
+**Version:** v0.4.0  
+**Tests:** 113 passing (93 unit, 17 CLI integration, 3 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
-Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, and MCP protocol/tool handling.
+Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, and MCP protocol/tool handling.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.3.0 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.4.0 as a release candidate for local use and testing.
 
 ---
 
@@ -350,6 +356,24 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 ## 📜 Changelog
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.4.0 — 2026-12-26
+
+**Added**
+- Optional deep process fields in snapshots and history frames: parent PID, real UID, user name, executable path, executable inode/device, fast FNV-1a executable fingerprint (readable files up to 4 MiB), and network namespace. Older history frames load with these fields set to null.
+- `netlens network-graph` (alias `network_graph`): graph nodes and edges for process, parent, user, executable, namespace, remote endpoint, and port relationships, with evidence, limits, and caps.
+- `netlens process-history` (alias `process_history`): first/last seen, destinations, listener counts, deep fields, executable fingerprint changes, and observed identity field changes.
+- MCP tools `netlens_network_graph` and `netlens_process_history`.
+- JSON Schema definitions for graph and process-history query data.
+
+**Changed**
+- Package version is now 0.4.0.
+- Collector reads optional `/proc` attribution fields and caches executable fingerprints.
+- Tests cover deep attribution fields, graph relationships, process history, MCP tools, and schema shapes.
+
+**Testing**
+- 113 tests passing: 93 unit, 17 CLI integration, 3 schema conformance.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.3.0 — 2026-12-26
 

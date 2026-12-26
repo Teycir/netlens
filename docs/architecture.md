@@ -2,7 +2,8 @@
 
 ```
 src/
-  main.rs      clap CLI: status, processes, connections, events, export, diagnose, monitor, tui
+  main.rs      clap CLI: status, processes, connections, events, baselines, anomalies,
+               investigate, compare, network-graph, process-history, export, diagnose, mcp, monitor, tui
   lib.rs       module wiring
   model.rs     shared types: Frame, Snapshot, Connection, IfaceSample, ProcSample, Event, Envelope,
                timestamp/byte formatting, severity, sort modes
@@ -14,7 +15,8 @@ src/
   query.rs     read-only query layer: status/processes/connections/events data, redaction, export
   diagnose.rs  evidence-based observations + candidate explanations + limitations per topic
   intel.rs     read-only baselines, anomalies, investigate, and compare from history frames
-  mcp.rs       MCP stdio server exposing read-only query/intel/diagnose tools
+  graph.rs     read-only network graph and process history from stored frames
+  mcp.rs       MCP stdio server exposing read-only query/intel/graph/diagnose tools
   tui.rs       ratatui 0.30 + crossterm 0.29 interface
 ```
 
@@ -61,6 +63,24 @@ destination churn (3+ new destinations). Processes with fewer earlier samples
 than `--min-samples` are skipped. Findings carry evidence, qualitative
 confidence, severity, and limitations. See `docs/roadmap.md` for the staged plan
 for deeper attribution, graph views, investigations, and container awareness.
+
+## Deep attribution and graph
+
+Snapshots and history frames carry optional deep fields when `/proc` permissions
+allow: parent PID from `/proc/<pid>/stat`, real UID and login name from
+`/proc/<pid>/status` plus `/etc/passwd`, executable path from
+`/proc/<pid>/exe` (bounded to 512 characters), executable inode and device, an
+FNV-1a fingerprint of readable executables up to 4 MiB (cached in process), and
+the network namespace link from `/proc/<pid>/ns/net`. Fields use `serde`
+defaults and are omitted when `None`, so older history files still load.
+`network-graph` maps process, parent, user, executable, namespace, remote
+endpoint, and port nodes with evidence-bearing edges, bounded to 2000 nodes,
+4000 edges, and 32 endpoints per process. `process-history` summarizes one row
+per `(pid, start_time_ticks)` identity with first/last seen, destinations,
+listener counts, deep fields, and changes in name, parent, user, executable,
+fingerprint, or namespace. Parent identity is PID only, so PID reuse can
+confuse parent links; executable hashes are fast fingerprints, not
+cryptographic signatures.
 
 ## Attribution limits
 

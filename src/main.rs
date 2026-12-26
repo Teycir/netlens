@@ -1,8 +1,12 @@
 //! NetLens CLI. Read-only queries print a JSON envelope with `--json`; the
 //! collector commands (`monitor`, `tui`) are the only ones that persist data.
 
+// Clap's derive generates large command builder frames for many subcommands.
+#![allow(clippy::large_unopt_stack_frames)]
+
 use clap::{Parser, Subcommand};
 use netlens::diagnose::{Topic, diagnose};
+use netlens::graph;
 use netlens::intel;
 use netlens::model::*;
 use netlens::monitor::{MonitorConfig, MonitorCore};
@@ -116,6 +120,30 @@ enum Cmd {
         since_a: String,
         #[arg(long)]
         since_b: String,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Graph of process, parent, user, executable, namespace, endpoint, and port relationships
+    #[command(name = "network-graph", visible_alias = "network_graph")]
+    NetworkGraph {
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Per-process history: first/last seen, destinations, listeners, deep fields, changes
+    #[command(name = "process-history", visible_alias = "process_history")]
+    ProcessHistory {
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long)]
+        process: Option<String>,
         #[arg(long)]
         limit: Option<u32>,
         #[arg(long)]
@@ -498,6 +526,89 @@ fn human_compare(d: &intel::CompareData) {
     println!("Note: {}", d.note);
 }
 
+fn human_network_graph(d: &graph::GraphData) {
+    println!(
+        "Graph in window {}s ({} samples, {} of {} processes, {} nodes, {} edges)",
+        d.window_s,
+        d.samples_in_window,
+        d.processes_included,
+        d.total_processes,
+        d.nodes.len(),
+        d.edges.len()
+    );
+    for n in &d.nodes {
+        println!("  node {:<14} {:<32} {}", n.kind, n.label, n.id);
+    }
+    for e in &d.edges {
+        println!("  edge {} -> {} [{}]", e.source, e.target, e.relation);
+    }
+    if d.truncated {
+        println!("... truncated");
+    }
+    println!("Limitations:");
+    for l in &d.limitations {
+        println!("  - {l}");
+    }
+    println!("Note: {}", d.note);
+}
+
+fn human_process_history(d: &graph::ProcessHistoryData) {
+    println!(
+        "Process history in window {}s ({} samples, {} processes)",
+        d.window_s, d.samples_in_window, d.total_processes
+    );
+    for p in &d.processes {
+        println!(
+            "{:<8} {:<18} pid={} start={} samples={} socks {}/{} listen {}/{} seen={} dest={} changes={}",
+            p.name,
+            format!("{}@{}", p.pid, p.start_time_ticks),
+            p.pid,
+            p.start_time_ticks,
+            p.samples_in_window,
+            p.latest_sockets,
+            p.peak_sockets,
+            p.latest_listening,
+            p.max_listening,
+            p.listening_seen,
+            p.destinations.len(),
+            p.identity_changes.len()
+        );
+        if let Some(u) = &p.user {
+            println!(
+                "    user: {u} (uid {})",
+                p.uid.map_or("-".into(), |v| v.to_string())
+            );
+        }
+        if let Some(exe) = &p.exe {
+            println!("    executable: {exe}");
+        }
+        if p.exe_fingerprint_changed {
+            println!("    executable fingerprint changed in window");
+        }
+        for c in &p.identity_changes {
+            println!(
+                "    change {}: {} -> {} at {}",
+                c.field, c.from, c.to, c.observed_at
+            );
+        }
+        for ep in &p.destinations {
+            println!("    destination: {ep}");
+        }
+    }
+    if d.truncated {
+        println!(
+            "... truncated (showing {} of {})",
+            d.processes.len(),
+            d.total_processes
+        );
+    }
+    println!("Limitations:");
+    for l in &d.limitations {
+        println!("  - {l}");
+    }
+    println!("Note: {}", d.note);
+}
+
 fn human_diagnosis(d: &netlens::diagnose::Diagnosis) {
     println!("Diagnosis [{}] — {}", d.topic, d.summary);
     if let Some(s) = &d.subject {
@@ -710,6 +821,44 @@ fn run() -> Result<(), String> {
                 print_json(&query::envelope("compare", q, &loaded, &data));
             } else {
                 human_compare(&data);
+            }
+        }
+        Cmd::NetworkGraph {
+            since,
+            process,
+            limit,
+            json,
+        } => {
+            let store = Store::new();
+            let since_s = since_or_exit(&since);
+            let limit = query::effective_limit(limit);
+            let now = now_ms();
+            let (loaded, data) =
+                graph::network_graph(&store, since_s, process.as_deref(), limit, now);
+            if json {
+                let q = serde_json::json!({"since_s": since_s, "process": process, "limit": limit});
+                print_json(&query::envelope("network_graph", q, &loaded, &data));
+            } else {
+                human_network_graph(&data);
+            }
+        }
+        Cmd::ProcessHistory {
+            since,
+            process,
+            limit,
+            json,
+        } => {
+            let store = Store::new();
+            let since_s = since_or_exit(&since);
+            let limit = query::effective_limit(limit);
+            let now = now_ms();
+            let (loaded, data) =
+                graph::process_history(&store, since_s, process.as_deref(), limit, now);
+            if json {
+                let q = serde_json::json!({"since_s": since_s, "process": process, "limit": limit});
+                print_json(&query::envelope("process_history", q, &loaded, &data));
+            } else {
+                human_process_history(&data);
             }
         }
         Cmd::Export {

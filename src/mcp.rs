@@ -303,6 +303,26 @@ pub fn tools() -> Vec<Value> {
             t
         },
         tool(
+            "netlens_network_graph",
+            "NetLens network graph",
+            "Graph of process, parent, user, executable, namespace, remote endpoint, and port relationships from stored history. Returns bounded nodes and edges with evidence and limitations.",
+            json!({
+                "since": since_property(),
+                "process": process_property(),
+                "limit": limit_property()
+            }),
+        ),
+        tool(
+            "netlens_process_history",
+            "NetLens process history",
+            "Per-process history from stored frames: first/last seen, destinations, listener counts, deep attribution fields (parent, user, executable, fingerprint, namespace), and identity field changes.",
+            json!({
+                "since": since_property(),
+                "process": process_property(),
+                "limit": limit_property()
+            }),
+        ),
+        tool(
             "netlens_export",
             "NetLens export",
             "Bounded export of stored frames and events as JSON or JSONL text. Redaction is on by default. Unredacted export requires redact=false and confirm_unredacted=true.",
@@ -559,6 +579,32 @@ pub fn call_tool(store: &Store, name: &str, args: &Value) -> Result<String, Stri
             });
             to_text(&query::envelope("compare", q, &loaded, &data))
         }
+        "netlens_network_graph" => {
+            let since_s = arg_since(args, "10m")?;
+            let process = arg_opt_string(args, "process")?;
+            let limit = arg_limit(args)?;
+            let (loaded, data) =
+                crate::graph::network_graph(store, since_s, process.as_deref(), limit, now);
+            let q = json!({
+                "since_s": since_s,
+                "process": process,
+                "limit": limit
+            });
+            to_text(&query::envelope("network_graph", q, &loaded, &data))
+        }
+        "netlens_process_history" => {
+            let since_s = arg_since(args, "10m")?;
+            let process = arg_opt_string(args, "process")?;
+            let limit = arg_limit(args)?;
+            let (loaded, data) =
+                crate::graph::process_history(store, since_s, process.as_deref(), limit, now);
+            let q = json!({
+                "since_s": since_s,
+                "process": process,
+                "limit": limit
+            });
+            to_text(&query::envelope("process_history", q, &loaded, &data))
+        }
         "netlens_export" => {
             let since_s = arg_since(args, "10m")?;
             let format = arg_string(args, "format", "json")?;
@@ -641,6 +687,8 @@ mod tests {
             "netlens_anomalies",
             "netlens_investigate",
             "netlens_compare",
+            "netlens_network_graph",
+            "netlens_process_history",
             "netlens_export",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
@@ -740,6 +788,21 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(msg.contains("greater"), "{msg}");
+
+        let graph = call(10, "netlens_network_graph", json!({ "since": "60s" }));
+        assert_eq!(graph["result"]["isError"], false);
+        let text = graph["result"]["content"][0]["text"].as_str().unwrap();
+        let envelope: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(envelope["command"], "network_graph");
+        assert!(envelope["data"]["nodes"].is_array());
+        assert!(envelope["data"]["edges"].is_array());
+
+        let history = call(11, "netlens_process_history", json!({ "since": "60s" }));
+        assert_eq!(history["result"]["isError"], false);
+        let text = history["result"]["content"][0]["text"].as_str().unwrap();
+        let envelope: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(envelope["command"], "process_history");
+        assert!(envelope["data"]["processes"].is_array());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -101,6 +101,28 @@
           }
         }
       ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "network_graph" },
+            "data": { "$ref": "#/$defs/graphData" }
+          }
+        }
+      ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "process_history" },
+            "data": { "$ref": "#/$defs/processHistoryData" }
+          }
+        }
+      ]
     }
   ],
   "$defs": {
@@ -824,6 +846,187 @@
           "items": { "$ref": "#/$defs/compareChange" }
         },
         "truncated": { "type": "boolean" },
+        "note": { "type": "string" }
+      }
+    },
+    "graphNode": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "label",
+        "pid",
+        "ppid",
+        "start_time_ticks",
+        "uid",
+        "user",
+        "exe",
+        "exe_inode",
+        "exe_device",
+        "exe_hash",
+        "net_ns"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "enum": ["process", "parent_process", "user", "executable", "namespace", "endpoint", "port"] },
+        "label": { "type": "string" },
+        "pid": { "$ref": "#/$defs/nullableInteger" },
+        "ppid": { "$ref": "#/$defs/nullableInteger" },
+        "start_time_ticks": { "$ref": "#/$defs/nullableInteger" },
+        "uid": { "$ref": "#/$defs/nullableInteger" },
+        "user": { "$ref": "#/$defs/nullableString" },
+        "exe": { "$ref": "#/$defs/nullableString" },
+        "exe_inode": { "$ref": "#/$defs/nullableInteger" },
+        "exe_device": { "$ref": "#/$defs/nullableInteger" },
+        "exe_hash": { "$ref": "#/$defs/nullableString" },
+        "net_ns": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "graphEdge": {
+      "type": "object",
+      "required": ["source", "target", "relation", "evidence"],
+      "properties": {
+        "source": { "type": "string" },
+        "target": { "type": "string" },
+        "relation": { "enum": ["has_parent", "runs_as", "executes", "in_namespace", "connects_to", "uses_port"] },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/evidenceItem" }
+        }
+      }
+    },
+    "graphData": {
+      "type": "object",
+      "required": [
+        "window_s",
+        "samples_in_window",
+        "total_processes",
+        "processes_included",
+        "nodes",
+        "edges",
+        "truncated",
+        "limitations",
+        "note"
+      ],
+      "properties": {
+        "window_s": { "type": "integer" },
+        "samples_in_window": { "type": "integer" },
+        "total_processes": { "type": "integer" },
+        "processes_included": { "type": "integer" },
+        "nodes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/graphNode" }
+        },
+        "edges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/graphEdge" }
+        },
+        "truncated": { "type": "boolean" },
+        "limitations": { "type": "array", "items": { "type": "string" } },
+        "note": { "type": "string" }
+      }
+    },
+    "identityChange": {
+      "type": "object",
+      "required": ["field", "from", "to", "observed_at"],
+      "properties": {
+        "field": { "type": "string" },
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "observed_at": { "type": "string" }
+      }
+    },
+    "processHistoryRow": {
+      "type": "object",
+      "required": [
+        "pid",
+        "start_time_ticks",
+        "name",
+        "first_seen",
+        "last_seen",
+        "samples_in_window",
+        "latest_activity",
+        "peak_activity",
+        "latest_sockets",
+        "peak_sockets",
+        "latest_listening",
+        "max_listening",
+        "listening_seen",
+        "destinations",
+        "destinations_truncated",
+        "active_hours_utc",
+        "ppid",
+        "uid",
+        "user",
+        "exe",
+        "exe_inode",
+        "exe_device",
+        "exe_hash",
+        "net_ns",
+        "exe_fingerprint_changed",
+        "identity_changes",
+        "identity_changes_truncated"
+      ],
+      "properties": {
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "type": "integer" },
+        "name": { "type": "string" },
+        "first_seen": { "type": "string" },
+        "last_seen": { "type": "string" },
+        "samples_in_window": { "type": "integer" },
+        "latest_activity": { "type": "integer" },
+        "peak_activity": { "type": "integer" },
+        "latest_sockets": { "type": "integer" },
+        "peak_sockets": { "type": "integer" },
+        "latest_listening": { "type": "integer" },
+        "max_listening": { "type": "integer" },
+        "listening_seen": { "type": "boolean" },
+        "destinations": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "destinations_truncated": { "type": "boolean" },
+        "active_hours_utc": {
+          "type": "array",
+          "items": { "type": "integer" }
+        },
+        "ppid": { "$ref": "#/$defs/nullableInteger" },
+        "uid": { "$ref": "#/$defs/nullableInteger" },
+        "user": { "$ref": "#/$defs/nullableString" },
+        "exe": { "$ref": "#/$defs/nullableString" },
+        "exe_inode": { "$ref": "#/$defs/nullableInteger" },
+        "exe_device": { "$ref": "#/$defs/nullableInteger" },
+        "exe_hash": { "$ref": "#/$defs/nullableString" },
+        "net_ns": { "$ref": "#/$defs/nullableString" },
+        "exe_fingerprint_changed": { "type": "boolean" },
+        "identity_changes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/identityChange" }
+        },
+        "identity_changes_truncated": { "type": "boolean" }
+      }
+    },
+    "processHistoryData": {
+      "type": "object",
+      "required": [
+        "window_s",
+        "samples_in_window",
+        "total_processes",
+        "processes",
+        "truncated",
+        "limitations",
+        "note"
+      ],
+      "properties": {
+        "window_s": { "type": "integer" },
+        "samples_in_window": { "type": "integer" },
+        "total_processes": { "type": "integer" },
+        "processes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/processHistoryRow" }
+        },
+        "truncated": { "type": "boolean" },
+        "limitations": { "type": "array", "items": { "type": "string" } },
         "note": { "type": "string" }
       }
     },

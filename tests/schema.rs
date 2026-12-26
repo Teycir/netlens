@@ -198,6 +198,8 @@ fn schemas_parse_and_validate_live_query_output() {
         vec!["anomalies", "--json"],
         vec!["investigate", "--process", "__no_such_process__", "--json"],
         vec!["compare", "--since-a", "2h", "--since-b", "1h", "--json"],
+        vec!["network-graph", "--json"],
+        vec!["process-history", "--json"],
     ] {
         let stdout = run(&state, &args);
         let v: Value = serde_json::from_str(&stdout).expect("query stdout JSON");
@@ -341,4 +343,74 @@ fn connection_and_event_defs_cover_ambiguous_and_system_cases() {
         "evidence": [{ "label": "status", "value": "changed" }]
     });
     validate_def(&query, "compareChange", &change, "compare_change").unwrap();
+
+    let graph_node = serde_json::json!({
+        "id": "process:42@500",
+        "kind": "process",
+        "label": "python",
+        "pid": 42,
+        "ppid": 1,
+        "start_time_ticks": 500,
+        "uid": 1000,
+        "user": "alice",
+        "exe": "/usr/bin/python3",
+        "exe_inode": 11,
+        "exe_device": 22,
+        "exe_hash": "fnv1a64:0123456789abcdef",
+        "net_ns": "net:[4026531840]"
+    });
+    validate_def(&query, "graphNode", &graph_node, "graph_node").unwrap();
+
+    let graph_edge = serde_json::json!({
+        "source": "process:42@500",
+        "target": "endpoint:203.0.113.9:8443",
+        "relation": "connects_to",
+        "evidence": [{ "label": "samples_seen", "value": "2" }]
+    });
+    validate_def(&query, "graphEdge", &graph_edge, "graph_edge").unwrap();
+
+    let change = serde_json::json!({
+        "field": "exe_hash",
+        "from": "fnv1a64:aaaa",
+        "to": "fnv1a64:bbbb",
+        "observed_at": "2026-12-26T20:00:00Z"
+    });
+    validate_def(&query, "identityChange", &change, "identity_change").unwrap();
+
+    let history_row = serde_json::json!({
+        "pid": 42,
+        "start_time_ticks": 500,
+        "name": "python",
+        "first_seen": "2026-12-26T20:00:00Z",
+        "last_seen": "2026-12-26T20:01:00Z",
+        "samples_in_window": 2,
+        "latest_activity": 4,
+        "peak_activity": 4,
+        "latest_sockets": 2,
+        "peak_sockets": 2,
+        "latest_listening": 1,
+        "max_listening": 1,
+        "listening_seen": true,
+        "destinations": ["203.0.113.9:8443"],
+        "destinations_truncated": false,
+        "active_hours_utc": [20],
+        "ppid": 1,
+        "uid": 1000,
+        "user": "alice",
+        "exe": "/usr/bin/python3",
+        "exe_inode": 11,
+        "exe_device": 22,
+        "exe_hash": "fnv1a64:0123456789abcdef",
+        "net_ns": "net:[4026531840]",
+        "exe_fingerprint_changed": false,
+        "identity_changes": [],
+        "identity_changes_truncated": false
+    });
+    validate_def(
+        &query,
+        "processHistoryRow",
+        &history_row,
+        "process_history_row",
+    )
+    .unwrap();
 }

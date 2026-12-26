@@ -121,7 +121,7 @@ pub struct Connection {
 }
 
 /// Per-process network activity derived from sockets.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProcInfo {
     pub pid: u32,
     /// `/proc/<pid>/stat` field 22 (starttime, USER_HZ ticks since boot).
@@ -145,6 +145,30 @@ pub struct ProcInfo {
     pub connecting_remotes: Vec<String>,
     /// True when `remotes` was capped.
     pub remotes_truncated: bool,
+    /// Parent PID from `/proc/<pid>/stat`, when readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ppid: Option<u32>,
+    /// Real UID from `/proc/<pid>/status`, when readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
+    /// Login name for `uid` from `/etc/passwd`, when found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Executable path from `/proc/<pid>/exe`, bounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe: Option<String>,
+    /// Executable inode from metadata, when readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_inode: Option<u64>,
+    /// Executable device from metadata, when readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_device: Option<u64>,
+    /// Fast FNV-1a fingerprint of a readable small executable, when computed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_hash: Option<String>,
+    /// Network namespace link target from `/proc/<pid>/ns/net`, when readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_ns: Option<String>,
 }
 
 /// One network interface counter reading.
@@ -179,7 +203,7 @@ pub struct Snapshot {
 }
 
 /// Compact per-process frame stored in `history.jsonl`.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProcFrame {
     pub pid: u32,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
@@ -196,6 +220,23 @@ pub struct ProcFrame {
     pub connecting_remotes: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub remotes_truncated: u32,
+    /// Optional deep attribution fields. Older history frames load as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ppid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_inode: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_device: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_ns: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -268,6 +309,14 @@ impl From<&Snapshot> for Frame {
                     remotes: p.remotes.clone(),
                     connecting_remotes: p.connecting_remotes.clone(),
                     remotes_truncated: u32::from(p.remotes_truncated),
+                    ppid: p.ppid,
+                    uid: p.uid,
+                    user: p.user.clone(),
+                    exe: p.exe.clone(),
+                    exe_inode: p.exe_inode,
+                    exe_device: p.exe_device,
+                    exe_hash: p.exe_hash.clone(),
+                    net_ns: p.net_ns.clone(),
                 })
                 .collect(),
             sockets_total: s.coverage.sockets_total,
