@@ -13,7 +13,7 @@ src/
   monitor.rs   MonitorCore: one tick = collect -> detector -> append frame/events -> trim -> heartbeat
   query.rs     read-only query layer: status/processes/connections/events data, redaction, export
   diagnose.rs  evidence-based observations + candidate explanations + limitations per topic
-  intel.rs     read-only baselines and anomaly findings from stored history frames
+  intel.rs     read-only baselines, anomalies, investigate, and compare from history frames
   mcp.rs       MCP stdio server exposing read-only query/intel/diagnose tools
   tui.rs       ratatui 0.30 + crossterm 0.29 interface
 ```

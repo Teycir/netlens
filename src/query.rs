@@ -144,8 +144,10 @@ pub fn load(store: &Store, since_s: u64, now_ms: i64, live_if_empty: bool) -> Lo
 }
 
 pub fn data_source(loaded: &Loaded, history_requested_s: u64) -> DataSource {
-    let kind = if loaded.history_was_empty {
+    let kind = if loaded.history_was_empty && loaded.live_snapshot.is_some() {
         "live_snapshot"
+    } else if loaded.history_was_empty {
+        "none"
     } else if loaded.latest_fresh {
         "history+live_snapshot"
     } else {
@@ -153,11 +155,17 @@ pub fn data_source(loaded: &Loaded, history_requested_s: u64) -> DataSource {
     };
     let mut caveats = Vec::new();
     if loaded.history_was_empty {
-        caveats.push(
+        let message = if loaded.live_snapshot.is_some() {
             "No stored history exists for this window; results come from a single live /proc \
              snapshot. Rates, history-based events, and trend comparisons are unavailable."
-                .into(),
-        );
+                .to_string()
+        } else {
+            "No stored history exists for this window. History-based events, baselines, \
+             anomalies, and comparisons are unavailable; run `netlens monitor` to collect \
+             history."
+                .to_string()
+        };
+        caveats.push(message);
     }
     if !loaded.monitor_running {
         caveats.push(

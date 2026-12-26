@@ -7,7 +7,7 @@ caveats, attribution confidence, evidence, and limits stay visible to the agent.
 
 The MCP server never writes state files. It does not start the collector. Run
 `netlens monitor` separately when you want stored history for `baselines`,
-`anomalies`, `events`, and `export`.
+`anomalies`, `investigate`, `compare`, `events`, and `export`.
 
 ## Configure an MCP client
 
@@ -43,6 +43,8 @@ When `NETLENS_STATE_DIR` is omitted, NetLens uses `$XDG_STATE_HOME/netlens` or
 | `netlens_diagnose` | `diagnose --json` | `topic`, `process`, `since` |
 | `netlens_baselines` | `baselines --json` | `since`, `process`, `min_samples`, `limit` |
 | `netlens_anomalies` | `anomalies --json` | `since`, `process`, `min_samples`, `limit` |
+| `netlens_investigate` | `investigate --json` | `process` (required), `since`, `min_samples`, `limit` |
+| `netlens_compare` | `compare --json` | `since_a` and `since_b` (required; `since_a` greater), `limit` |
 | `netlens_export` | `export --redact` | `since`, `format`, `redact`, `confirm_unredacted` |
 
 All tools are read-only. `process` accepts a name, numeric PID, or
@@ -77,9 +79,9 @@ request, `-32601` method not found, `-32602` invalid params).
 ## Recommended agent flow
 
 1. Call `netlens_status` to check monitoring state, data-source caveats, and attribution quality.
-2. Call `netlens_anomalies` or `netlens_events` to find candidate findings.
+2. Call `netlens_anomalies` or `netlens_events` to find candidate findings. Use `netlens_compare` with `since_a` greater than `since_b` to see what changed between two windows.
 3. Call `netlens_processes` and `netlens_connections` to inspect the process and sockets.
-4. Call `netlens_baselines` for the process identity, then `netlens_diagnose` for limitations and next checks.
+4. Call `netlens_investigate` with `process` to get identity, baseline, anomalies, related events, limitations, and suggested checks in one result. Use `netlens_baselines` or `netlens_diagnose` for deeper detail.
 5. Use `netlens_export` with redaction when a structured bundle is needed.
 
 The principle stays the same: NetLens supplies evidence and limits. The agent

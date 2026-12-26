@@ -196,6 +196,8 @@ fn schemas_parse_and_validate_live_query_output() {
         vec!["diagnose", "--topic", "bandwidth", "--json"],
         vec!["baselines", "--json"],
         vec!["anomalies", "--json"],
+        vec!["investigate", "--process", "__no_such_process__", "--json"],
+        vec!["compare", "--since-a", "2h", "--since-b", "1h", "--json"],
     ] {
         let stdout = run(&state, &args);
         let v: Value = serde_json::from_str(&stdout).expect("query stdout JSON");
@@ -318,4 +320,25 @@ fn connection_and_event_defs_cover_ambiguous_and_system_cases() {
         "limitations": ["Not proof of malicious activity."]
     });
     validate_def(&query, "anomaly", &anomaly, "anomaly").unwrap();
+
+    let change = serde_json::json!({
+        "pid": 42,
+        "start_time_ticks": 500,
+        "name": "python",
+        "status": "changed",
+        "new_destinations": ["203.0.113.9:8443"],
+        "new_destinations_truncated": false,
+        "new_ports": [8443],
+        "new_ports_truncated": false,
+        "peak_sockets_a": 1,
+        "peak_sockets_b": 3,
+        "peak_sockets_delta": 2,
+        "peak_activity_a": 2,
+        "peak_activity_b": 6,
+        "peak_activity_delta": 4,
+        "max_listening_a": 0,
+        "max_listening_b": 1,
+        "evidence": [{ "label": "status", "value": "changed" }]
+    });
+    validate_def(&query, "compareChange", &change, "compare_change").unwrap();
 }

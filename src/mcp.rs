@@ -267,6 +267,41 @@ pub fn tools() -> Vec<Value> {
                 "limit": limit_property()
             }),
         ),
+        {
+            let mut t = tool(
+                "netlens_investigate",
+                "NetLens investigate",
+                "Combined read-only investigation of one process: resolved identity, recorded identities, baseline, anomalies, related events, limitations, and suggested checks.",
+                json!({
+                    "process": process_property(),
+                    "since": since_property(),
+                    "min_samples": min_samples_property(),
+                    "limit": limit_property()
+                }),
+            );
+            t["inputSchema"]["required"] = json!(["process"]);
+            t
+        },
+        {
+            let mut t = tool(
+                "netlens_compare",
+                "NetLens compare",
+                "Compare two adjacent history windows. Window A is the older period from since_a ago to since_b ago; window B is the recent period from since_b ago to now. Requires since_a greater than since_b.",
+                json!({
+                    "since_a": {
+                        "type": "string",
+                        "description": "Older window start such as 2h. Must be greater than since_b. Window A runs from since_a ago to since_b ago."
+                    },
+                    "since_b": {
+                        "type": "string",
+                        "description": "Recent window start such as 1h. Window B runs from since_b ago to now."
+                    },
+                    "limit": limit_property()
+                }),
+            );
+            t["inputSchema"]["required"] = json!(["since_a", "since_b"]);
+            t
+        },
         tool(
             "netlens_export",
             "NetLens export",
@@ -485,6 +520,45 @@ pub fn call_tool(store: &Store, name: &str, args: &Value) -> Result<String, Stri
             });
             to_text(&query::envelope("anomalies", q, &loaded, &data))
         }
+        "netlens_investigate" => {
+            let process = arg_opt_string(args, "process")?
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "argument 'process' is required".to_string())?;
+            let since_s = arg_since(args, "10m")?;
+            let min_samples = arg_u32(
+                args,
+                "min_samples",
+                intel::DEFAULT_MIN_BASELINE_SAMPLES,
+                1,
+                intel::MAX_MIN_BASELINE_SAMPLES,
+            )?;
+            let limit = arg_limit(args)?;
+            let (loaded, data) =
+                intel::investigate(store, since_s, &process, min_samples, limit, now);
+            let q = json!({
+                "since_s": since_s,
+                "process": process,
+                "min_baseline_samples": min_samples,
+                "limit": limit
+            });
+            to_text(&query::envelope("investigate", q, &loaded, &data))
+        }
+        "netlens_compare" => {
+            let since_a_raw = arg_opt_string(args, "since_a")?
+                .ok_or_else(|| "argument 'since_a' is required".to_string())?;
+            let since_b_raw = arg_opt_string(args, "since_b")?
+                .ok_or_else(|| "argument 'since_b' is required".to_string())?;
+            let since_a_s = query::parse_since(&since_a_raw)?;
+            let since_b_s = query::parse_since(&since_b_raw)?;
+            let limit = arg_limit(args)?;
+            let (loaded, data) = intel::compare(store, since_a_s, since_b_s, limit, now)?;
+            let q = json!({
+                "since_a_s": since_a_s,
+                "since_b_s": since_b_s,
+                "limit": limit
+            });
+            to_text(&query::envelope("compare", q, &loaded, &data))
+        }
         "netlens_export" => {
             let since_s = arg_since(args, "10m")?;
             let format = arg_string(args, "format", "json")?;
@@ -565,6 +639,8 @@ mod tests {
             "netlens_diagnose",
             "netlens_baselines",
             "netlens_anomalies",
+            "netlens_investigate",
+            "netlens_compare",
             "netlens_export",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
@@ -624,6 +700,46 @@ mod tests {
         let bundle: Value = serde_json::from_str(text).unwrap();
         assert_eq!(bundle["schema_version"], "netlens.export.v1");
         assert_eq!(bundle["redact_destinations"], true);
+
+        let investigate = call(
+            6,
+            "netlens_investigate",
+            json!({ "process": "no-such-netlens-process", "since": "60s" }),
+        );
+        assert_eq!(investigate["result"]["isError"], false);
+        let text = investigate["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        let envelope: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(envelope["command"], "investigate");
+        assert!(envelope["data"]["subject"].is_null());
+
+        let missing = call(7, "netlens_investigate", json!({ "since": "60s" }));
+        assert_eq!(missing["result"]["isError"], true);
+        let msg = missing["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(msg.contains("process"), "{msg}");
+
+        let compare = call(
+            8,
+            "netlens_compare",
+            json!({ "since_a": "2h", "since_b": "1h" }),
+        );
+        assert_eq!(compare["result"]["isError"], false);
+        let text = compare["result"]["content"][0]["text"].as_str().unwrap();
+        let envelope: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(envelope["command"], "compare");
+        assert!(envelope["data"]["changes"].is_array());
+
+        let bad_compare = call(
+            9,
+            "netlens_compare",
+            json!({ "since_a": "1h", "since_b": "2h" }),
+        );
+        assert_eq!(bad_compare["result"]["isError"], true);
+        let msg = bad_compare["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(msg.contains("greater"), "{msg}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

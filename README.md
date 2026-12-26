@@ -91,6 +91,7 @@ NetLens does not guess. When a socket cannot be attributed to one process, it sa
 - 🕰️ **Bounded history** — optional collector writes compact frames to `history.jsonl` and events to `events.jsonl`.
 - ⚡ **Explainable events** — repeated connection failures, traffic spikes, new process activity, behaviour changes. Every event carries its evidence.
 - 📈 **Baselines and anomalies** — per-process known destinations, ports, active hours, socket peaks, and deviations such as new destinations, new ports, connection bursts, new listeners, and destination churn.
+- 🧩 **Investigation and comparison** — `investigate` combines identity, baseline, anomalies, events, limits, and suggested checks for one process. `compare` shows what changed between two adjacent windows.
 - 🩺 **Evidence-oriented diagnostics** — `diagnose` returns observations, candidate explanations, limitations, and suggested checks. It never claims a confirmed cause.
 - 🤖 **Agent-friendly JSON** — one envelope on every query, stable `schema_version`, and published JSON Schemas.
 - 🔌 **MCP server** — `netlens mcp` exposes every read-only feature as an MCP tool over stdio for AI agents.
@@ -146,6 +147,8 @@ cargo test --all-targets     # unit + CLI integration + schema tests
 ./target/release/netlens connections --process chrome
 ./target/release/netlens events --since 15m
 ./target/release/netlens diagnose --topic connectivity --process chrome
+./target/release/netlens investigate --process chrome
+./target/release/netlens compare --since-a 2h --since-b 1h
 
 # Select an exact process identity after PID reuse
 ./target/release/netlens diagnose --topic connectivity --process 1234@567890
@@ -178,6 +181,8 @@ State directory resolution: `NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` > `$
 | `events` | no | Derived from stored events or replayed from history frames |
 | `baselines` | no | Per-process connection baselines from stored history |
 | `anomalies` | no | Evidence-backed deviations from per-process baselines |
+| `investigate` | no | One process: identity, baseline, anomalies, related events, limits, suggested checks |
+| `compare` | no | Compare two adjacent windows: A from `--since-a` to `--since-b`, B from `--since-b` to now |
 | `export` | only when `--out` is given | JSON or JSONL bundle; bounded frames and events; `--redact` or `--yes` |
 | `mcp` | no | MCP server over stdio; exposes all read-only queries as tools |
 | `diagnose` | no | `--topic connectivity|slow|bandwidth`; `--process <name|pid|pid@start_time_ticks>` |
@@ -190,6 +195,7 @@ All query commands accept `--json` and print **JSON to stdout, diagnostics to st
 
 - `--since`: duration suffix (`45s`, `10m`, `2h`, `1d`) or epoch seconds. Default window 600s, maximum 86,400s (24h); exceeding it is an error.
 - `--limit`: default 50, clamped to 1..500 for queries; export allows up to 5,000 frames and 2,000 events.
+- `compare`: requires `--since-a` greater than `--since-b` and both within the 24h maximum. Each change lists new destinations, new ports, and peak deltas.
 - `monitor` defaults: interval 2000 ms, retention 3600s, per-file cap 8 MiB. Valid bounds: interval 250 ms–1 h, retention 1–86400 s, cap 1 KiB–1 GiB.
 - History and events are each capped per file. The collector trims older records before appending so successful collector operations under the single-writer model do not exceed the cap. Records larger than the cap are skipped and `limited` is reported.
 
@@ -320,13 +326,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.2.0  
-**Tests:** 109 passing (91 unit, 15 CLI integration, 3 schema conformance)  
+**Version:** v0.3.0  
+**Tests:** 110 passing (91 unit, 16 CLI integration, 3 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
-Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, and MCP protocol/tool handling.
+Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, and MCP protocol/tool handling.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.2.0 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.3.0 as a release candidate for local use and testing.
 
 ---
 
@@ -344,6 +350,23 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 ## 📜 Changelog
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.3.0 — 2026-12-26
+
+**Added**
+- `netlens investigate --process <id>`: one read-only result with resolved subject, recorded identities, baseline, anomalies, related events, limitations, and suggested checks.
+- `netlens compare --since-a <older> --since-b <recent>`: compare adjacent history windows and list new, gone, and changed process identities with new destinations, new ports, peak socket/activity deltas, and evidence.
+- MCP tools `netlens_investigate` and `netlens_compare` with required-argument schemas.
+- JSON Schema definitions for `investigate` and `compare` query data.
+
+**Changed**
+- Package version is now 0.3.0.
+- `data_source` reports kind `none` with a clearer caveat when a query reads no history and no live snapshot.
+- `tests/cli.rs` and `tests/schema.rs` cover the new commands and schema shapes.
+
+**Testing**
+- 110 tests passing: 91 unit, 16 CLI integration, 3 schema conformance.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.2.0 — 2026-12-26
 

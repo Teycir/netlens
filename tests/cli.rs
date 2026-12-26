@@ -702,6 +702,107 @@ fn baselines_and_anomalies_commands_report_evidence() {
 }
 
 #[test]
+fn investigate_and_compare_commands_report_evidence() {
+    let tmp = TempDir::new("investigate");
+    let state = tmp.path();
+    let store = Store::at(state);
+    let now = now_ms();
+    let base = ProcFrame {
+        pid: 4242,
+        start_time_ticks: 77,
+        name: "python".into(),
+        sockets: 1,
+        established: 1,
+        connecting: 0,
+        listening: 0,
+        activity: 2,
+        remotes: vec!["10.0.0.5:443".into()],
+        connecting_remotes: vec![],
+        remotes_truncated: 0,
+    };
+    let changed = ProcFrame {
+        pid: 4242,
+        start_time_ticks: 77,
+        name: "python".into(),
+        sockets: 3,
+        established: 3,
+        connecting: 0,
+        listening: 1,
+        activity: 6,
+        remotes: vec!["10.0.0.5:443".into(), "203.0.113.9:8443".into()],
+        connecting_remotes: vec![],
+        remotes_truncated: 0,
+    };
+    for (offset, proc) in [
+        (-40_000, base.clone()),
+        (-36_000, base.clone()),
+        (-15_000, base.clone()),
+        (-10_000, changed),
+    ] {
+        let mut f = empty_frame(now + offset);
+        f.procs = vec![proc];
+        store.append_frame(&f).unwrap();
+    }
+    drop(store);
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "investigate",
+            "--process",
+            "4242@77",
+            "--since",
+            "60s",
+            "--min-samples",
+            "2",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let inv = json_of(&stdout);
+    assert_eq!(inv["command"], "investigate");
+    assert_eq!(inv["data"]["subject"]["pid"], 4242);
+    assert_eq!(inv["data"]["subject"]["start_time_ticks"], 77);
+    assert_eq!(inv["data"]["baseline"]["baseline_ready"], true);
+    let anomalies = inv["data"]["anomalies"].as_array().unwrap();
+    assert!(anomalies.iter().any(|a| a["kind"] == "new_destination"));
+    assert!(!inv["data"]["limitations"].as_array().unwrap().is_empty());
+    assert!(
+        !inv["data"]["suggested_checks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let (code, stdout, stderr) = run(
+        state,
+        &["compare", "--since-a", "60s", "--since-b", "30s", "--json"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let cmp = json_of(&stdout);
+    assert_eq!(cmp["command"], "compare");
+    assert_eq!(cmp["data"]["samples_a"], 2);
+    assert_eq!(cmp["data"]["samples_b"], 2);
+    assert_eq!(cmp["data"]["total_changes"], 1);
+    let change = &cmp["data"]["changes"][0];
+    assert_eq!(change["status"], "changed");
+    assert_eq!(change["new_destinations"][0], "203.0.113.9:8443");
+    assert_eq!(change["new_ports"][0], 8443);
+    assert_eq!(change["peak_sockets_a"], 1);
+    assert_eq!(change["peak_sockets_b"], 3);
+    assert_eq!(change["peak_sockets_delta"], 2);
+    assert_eq!(change["max_listening_b"], 1);
+    assert!(!change["evidence"].as_array().unwrap().is_empty());
+
+    let (code, _, stderr) = run(
+        state,
+        &["compare", "--since-a", "1h", "--since-b", "2h", "--json"],
+    );
+    assert_eq!(code, 2);
+    assert!(stderr.contains("greater"), "{stderr}");
+}
+
+#[test]
 fn mcp_stdio_server_exposes_tools_and_returns_json() {
     let tmp = TempDir::new("mcp");
     let state = tmp.path().join("state-not-created");
@@ -768,6 +869,8 @@ fn mcp_stdio_server_exposes_tools_and_returns_json() {
         "netlens_diagnose",
         "netlens_baselines",
         "netlens_anomalies",
+        "netlens_investigate",
+        "netlens_compare",
         "netlens_export",
     ] {
         assert!(names.contains(&expected), "missing {expected}: {names:?}");

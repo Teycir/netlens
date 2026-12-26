@@ -146,6 +146,42 @@ requires at least 3 new destinations in the latest sample. Port anomalies are
 only reported when the baseline already observed destination ports for that
 process identity.
 
+## `investigate --process <id> --json` → `data`
+
+Combines identity, baseline, anomalies, related events, limitations, and
+suggested checks for one process selector in a single read-only result.
+
+- Query args: `--process` (required; name, numeric PID, or
+  `pid@start_time_ticks`), `--since` (default 10m), `--min-samples` (default 6),
+  `--limit` (default 50, clamped to 1..500; caps anomalies and events).
+- `window_s`, `min_baseline_samples`, `process`, `samples_in_window`
+- `subject`: `{ pid, start_time_ticks, name }` for the newest matching identity, else null
+- `recorded_identities[]`: all matching identities in the window, sorted by identity
+- `baseline`: `ProcessBaseline` row (same shape as `baselines`) or null
+- `total_anomalies`, `anomalies[]`, `anomalies_truncated`
+- `events_derivation`: `stored_events` | `replayed_from_history` | `none`
+- `total_events`, `events[]`, `events_truncated`: events matched by PID and start time
+- `limitations[]`: missing baseline, missing events, selector misses, and observation limits
+- `suggested_checks[]`: CLI commands for the next step
+
+## `compare --since-a <older> --since-b <recent> --json` → `data`
+
+Compares two adjacent windows. Window A is `[since_a ago, since_b ago)`; window
+B is `[since_b ago, now]`. `--since-a` must be greater than `--since-b`.
+
+- `since_a_s`, `since_b_s`, `window_a_start`, `window_a_end`, `window_b_start`,
+  `window_b_end`, `samples_a`, `samples_b`, `processes_a`, `processes_b`
+- `total_changes`, `changes[]`, `truncated`, `note`
+- `changes[]`: `{ pid, start_time_ticks, name, status, new_destinations[],
+  new_destinations_truncated, new_ports[], new_ports_truncated,
+  peak_sockets_a, peak_sockets_b, peak_sockets_delta,
+  peak_activity_a, peak_activity_b, peak_activity_delta,
+  max_listening_a, max_listening_b, evidence[{label,value}] }`
+- `status`: `new` (only in B) | `gone` (only in A) | `changed`
+- Changed rows list destinations and ports seen in B but not A, up to 8 endpoints
+  and 16 ports; `peak_*_delta` is B minus A. Differences are local observations,
+  not proof of a cause or malicious activity.
+
 ## `diagnose --json` → `data`
 
 - `topic`: `connectivity` | `slow` | `bandwidth`

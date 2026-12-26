@@ -13,7 +13,7 @@ not capture packets, change network configuration, or embed an LLM.
 - Every finding includes evidence and limitations.
 - Stay within `/proc` metadata. No payloads, no packet capture, no DNS capture, no TLS inspection.
 
-## v0.2 — Intelligence layer (first slice released in v0.2.0; investigate and compare next)
+## Intelligence layer (released)
 
 - [x] Per-process baselines from history frames: known destinations, known ports, activity hours, socket and activity peaks.
 - [x] Baseline readiness flag when enough samples exist. Skip anomaly checks for processes below the threshold.
@@ -25,11 +25,11 @@ not capture packets, change network configuration, or embed an LLM.
   - [x] `destination_churn`: at least 3 new destinations in the latest sample.
 - [x] Read-only commands: `baselines` and `anomalies`, with JSON envelopes and published schemas.
 - [x] MCP stdio server exposing all read-only commands as tools, with redacted export by default.
-- [ ] `investigate --process <id>`: combine identity, baseline, anomalies, events, and limits in one result.
-- [ ] `compare --since-a ... --since-b ...`: show what changed between two windows.
+- [x] `investigate --process <id>`: combine identity, baseline, anomalies, events, and limits in one result.
+- [x] `compare --since-a ... --since-b ...`: show what changed between two windows.
 - [ ] More baseline time buckets and configurable thresholds.
 
-## v0.3 — Deep attribution and graph
+## Deep attribution and graph (next)
 
 - [ ] Collect parent PID, UID/user name, executable path, and network namespace from `/proc` (read-only).
 - [ ] `network_graph`: process, parent, executable, user, remote endpoint, port, and namespace relationships.
@@ -37,15 +37,15 @@ not capture packets, change network configuration, or embed an LLM.
 - [ ] Executable fingerprint (inode, device, optional hash when readable) to spot binary changes.
 - [ ] Keep new fields optional so older history files still load.
 
-## v0.4 — Investigation and agent access
+## Investigation exports and agent access
 
 - [ ] `explain`: plain-language evidence summary for one process or finding.
 - [ ] `trace`: follow a process identity and its parent chain across the selected window.
-- [ ] `investigate`: structured report with evidence, confidence, and limitations.
+- [x] `investigate`: structured report with evidence, confidence, and limitations (basic process investigation in v0.3.0).
 - [x] MCP adapter over the read-only query layer (`netlens mcp`, see [`mcp.md`](mcp.md)). Keep the adapter thin; no model calls inside NetLens.
 - [ ] Incident report export in JSON and Markdown, with redaction support.
 
-## v0.5 — Containers and namespaces
+## Containers and namespaces
 
 - [ ] Detect network namespace membership from `/proc/<pid>/ns/net`.
 - [ ] Map container IDs from cgroups for Docker, Podman, and containerd when readable.

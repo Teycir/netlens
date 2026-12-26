@@ -79,6 +79,28 @@
           }
         }
       ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "investigate" },
+            "data": { "$ref": "#/$defs/investigateData" }
+          }
+        }
+      ]
+    },
+    {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "command": { "const": "compare" },
+            "data": { "$ref": "#/$defs/compareData" }
+          }
+        }
+      ]
     }
   ],
   "$defs": {
@@ -646,6 +668,160 @@
         "anomalies": {
           "type": "array",
           "items": { "$ref": "#/$defs/anomaly" }
+        },
+        "truncated": { "type": "boolean" },
+        "note": { "type": "string" }
+      }
+    },
+    "investigateData": {
+      "type": "object",
+      "required": [
+        "window_s",
+        "min_baseline_samples",
+        "process",
+        "samples_in_window",
+        "subject",
+        "recorded_identities",
+        "baseline",
+        "total_anomalies",
+        "anomalies",
+        "anomalies_truncated",
+        "events_derivation",
+        "total_events",
+        "events",
+        "events_truncated",
+        "limitations",
+        "suggested_checks"
+      ],
+      "properties": {
+        "window_s": { "type": "integer" },
+        "min_baseline_samples": { "type": "integer" },
+        "process": { "type": "string" },
+        "samples_in_window": { "type": "integer" },
+        "subject": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/subject" }
+          ]
+        },
+        "recorded_identities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/subject" }
+        },
+        "baseline": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/baselineRow" }
+          ]
+        },
+        "total_anomalies": { "type": "integer" },
+        "anomalies": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/anomaly" }
+        },
+        "anomalies_truncated": { "type": "boolean" },
+        "events_derivation": {
+          "enum": ["stored_events", "replayed_from_history", "none"]
+        },
+        "total_events": { "type": "integer" },
+        "events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/event" }
+        },
+        "events_truncated": { "type": "boolean" },
+        "limitations": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "suggested_checks": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "compareChange": {
+      "type": "object",
+      "required": [
+        "pid",
+        "start_time_ticks",
+        "name",
+        "status",
+        "new_destinations",
+        "new_destinations_truncated",
+        "new_ports",
+        "new_ports_truncated",
+        "peak_sockets_a",
+        "peak_sockets_b",
+        "peak_sockets_delta",
+        "peak_activity_a",
+        "peak_activity_b",
+        "peak_activity_delta",
+        "max_listening_a",
+        "max_listening_b",
+        "evidence"
+      ],
+      "properties": {
+        "pid": { "type": "integer" },
+        "start_time_ticks": { "type": "integer" },
+        "name": { "type": "string" },
+        "status": { "enum": ["new", "gone", "changed"] },
+        "new_destinations": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "new_destinations_truncated": { "type": "boolean" },
+        "new_ports": {
+          "type": "array",
+          "items": { "type": "integer" }
+        },
+        "new_ports_truncated": { "type": "boolean" },
+        "peak_sockets_a": { "type": "integer" },
+        "peak_sockets_b": { "type": "integer" },
+        "peak_sockets_delta": { "type": "integer" },
+        "peak_activity_a": { "type": "integer" },
+        "peak_activity_b": { "type": "integer" },
+        "peak_activity_delta": { "type": "integer" },
+        "max_listening_a": { "type": "integer" },
+        "max_listening_b": { "type": "integer" },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/evidenceItem" }
+        }
+      }
+    },
+    "compareData": {
+      "type": "object",
+      "required": [
+        "since_a_s",
+        "since_b_s",
+        "window_a_start",
+        "window_a_end",
+        "window_b_start",
+        "window_b_end",
+        "samples_a",
+        "samples_b",
+        "processes_a",
+        "processes_b",
+        "total_changes",
+        "changes",
+        "truncated",
+        "note"
+      ],
+      "properties": {
+        "since_a_s": { "type": "integer" },
+        "since_b_s": { "type": "integer" },
+        "window_a_start": { "type": "string" },
+        "window_a_end": { "type": "string" },
+        "window_b_start": { "type": "string" },
+        "window_b_end": { "type": "string" },
+        "samples_a": { "type": "integer" },
+        "samples_b": { "type": "integer" },
+        "processes_a": { "type": "integer" },
+        "processes_b": { "type": "integer" },
+        "total_changes": { "type": "integer" },
+        "changes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/compareChange" }
         },
         "truncated": { "type": "boolean" },
         "note": { "type": "string" }

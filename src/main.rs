@@ -97,6 +97,30 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// One read-only investigation of a process: identity, baseline, anomalies, events, limits
+    Investigate {
+        #[arg(long)]
+        process: String,
+        #[arg(long, default_value = "10m")]
+        since: String,
+        #[arg(long, default_value_t = intel::DEFAULT_MIN_BASELINE_SAMPLES)]
+        min_samples: u32,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare two adjacent history windows: A is older, B is recent
+    Compare {
+        #[arg(long)]
+        since_a: String,
+        #[arg(long)]
+        since_b: String,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Export stored frames and events (requires --yes unless --redact)
     Export {
         #[arg(long, default_value = "10m")]
@@ -355,6 +379,125 @@ fn human_anomalies(d: &intel::AnomaliesData) {
     println!("Note: {}", d.note);
 }
 
+fn human_investigate(d: &intel::InvestigateData) {
+    println!(
+        "Investigation of '{}' in window {}s ({} samples, min {} samples)",
+        d.process, d.window_s, d.samples_in_window, d.min_baseline_samples
+    );
+    match &d.subject {
+        Some(s) => println!(
+            "Subject: {} (pid {}, start {})",
+            s.name, s.pid, s.start_time_ticks
+        ),
+        None => println!("Subject: none matched"),
+    }
+    if d.recorded_identities.len() > 1 {
+        let ids = d
+            .recorded_identities
+            .iter()
+            .map(|s| format!("{}@{} ({})", s.pid, s.start_time_ticks, s.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("Recorded identities: {ids}");
+    }
+    if let Some(b) = &d.baseline {
+        println!(
+            "Baseline: samples {} ready={} socks {}/{} activity {}/{} ports {} endpoints {}",
+            b.samples_in_window,
+            b.baseline_ready,
+            b.latest_sockets,
+            b.peak_sockets,
+            b.latest_activity,
+            b.peak_activity,
+            b.known_ports.len(),
+            b.known_remote_endpoints.len()
+        );
+    } else {
+        println!("Baseline: none");
+    }
+    println!("Anomalies: {} total", d.total_anomalies);
+    for a in &d.anomalies {
+        println!(
+            "  [{}] {:?} {}: {}",
+            a.confidence, a.severity, a.kind, a.title
+        );
+    }
+    if d.anomalies_truncated {
+        println!(
+            "  ... truncated (showing {} of {})",
+            d.anomalies.len(),
+            d.total_anomalies
+        );
+    }
+    println!(
+        "Events: {} total (source: {})",
+        d.total_events, d.events_derivation
+    );
+    for e in &d.events {
+        println!("  {} [{:?}] {} — {}", e.ts, e.severity, e.kind, e.title);
+    }
+    if d.events_truncated {
+        println!(
+            "  ... truncated (showing {} of {})",
+            d.events.len(),
+            d.total_events
+        );
+    }
+    println!("Limitations:");
+    for l in &d.limitations {
+        println!("  - {l}");
+    }
+    println!("Suggested checks:");
+    for c in &d.suggested_checks {
+        println!("  - {c}");
+    }
+}
+
+fn human_compare(d: &intel::CompareData) {
+    println!(
+        "Compare A ({}..{}, {} samples, {} processes) with B ({}..{}, {} samples, {} processes)",
+        d.window_a_start,
+        d.window_a_end,
+        d.samples_a,
+        d.processes_a,
+        d.window_b_start,
+        d.window_b_end,
+        d.samples_b,
+        d.processes_b
+    );
+    for c in &d.changes {
+        println!(
+            "[{}] {} pid={} start={} new_dest={} new_ports={} socks {}->{} activity {}->{} listening {}->{}",
+            c.status,
+            c.name,
+            c.pid,
+            c.start_time_ticks,
+            c.new_destinations.len(),
+            c.new_ports.len(),
+            c.peak_sockets_a,
+            c.peak_sockets_b,
+            c.peak_activity_a,
+            c.peak_activity_b,
+            c.max_listening_a,
+            c.max_listening_b
+        );
+        for ep in &c.new_destinations {
+            println!("    new destination: {ep}");
+        }
+        for port in &c.new_ports {
+            println!("    new port: {port}");
+        }
+    }
+    if d.truncated {
+        println!(
+            "... truncated (showing {} of {})",
+            d.changes.len(),
+            d.total_changes
+        );
+    }
+    println!("Note: {}", d.note);
+}
+
 fn human_diagnosis(d: &netlens::diagnose::Diagnosis) {
     println!("Diagnosis [{}] — {}", d.topic, d.summary);
     if let Some(s) = &d.subject {
@@ -527,6 +670,46 @@ fn run() -> Result<(), String> {
                 print_json(&query::envelope("anomalies", q, &loaded, &data));
             } else {
                 human_anomalies(&data);
+            }
+        }
+        Cmd::Investigate {
+            process,
+            since,
+            min_samples,
+            limit,
+            json,
+        } => {
+            let store = Store::new();
+            let since_s = since_or_exit(&since);
+            let min_samples = intel::effective_min_samples(Some(min_samples));
+            let limit = query::effective_limit(limit);
+            let now = now_ms();
+            let (loaded, data) =
+                intel::investigate(&store, since_s, &process, min_samples, limit, now);
+            if json {
+                let q = serde_json::json!({"since_s": since_s, "process": process, "min_baseline_samples": min_samples, "limit": limit});
+                print_json(&query::envelope("investigate", q, &loaded, &data));
+            } else {
+                human_investigate(&data);
+            }
+        }
+        Cmd::Compare {
+            since_a,
+            since_b,
+            limit,
+            json,
+        } => {
+            let store = Store::new();
+            let since_a_s = since_or_exit(&since_a);
+            let since_b_s = since_or_exit(&since_b);
+            let limit = query::effective_limit(limit);
+            let now = now_ms();
+            let (loaded, data) = intel::compare(&store, since_a_s, since_b_s, limit, now)?;
+            if json {
+                let q = serde_json::json!({"since_a_s": since_a_s, "since_b_s": since_b_s, "limit": limit});
+                print_json(&query::envelope("compare", q, &loaded, &data));
+            } else {
+                human_compare(&data);
             }
         }
         Cmd::Export {
