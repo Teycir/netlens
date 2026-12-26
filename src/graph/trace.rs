@@ -210,7 +210,7 @@ pub fn trace(
             acc.peak_sockets = acc.peak_sockets.max(p.sockets);
             acc.peak_activity = acc.peak_activity.max(p.activity);
             acc.max_listening = acc.max_listening.max(p.listening);
-            acc.destinations_truncated |= p.remotes_truncated != 0;
+            acc.destinations_truncated |= p.destinations_incomplete();
             for ep in endpoints_of(p) {
                 acc.destinations.insert(ep.clone());
             }

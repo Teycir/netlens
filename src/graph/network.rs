@@ -135,7 +135,7 @@ pub fn network_graph(
             acc.name = p.name.clone();
             acc.peak_activity = acc.peak_activity.max(p.activity);
             acc.samples = acc.samples.saturating_add(1);
-            acc.remotes_truncated |= p.remotes_truncated != 0;
+            acc.remotes_truncated |= p.destinations_incomplete();
             acc.deep.merge_frame(p);
             for ep in endpoints_of(p) {
                 let count = acc.remotes.entry(ep.clone()).or_insert(0);

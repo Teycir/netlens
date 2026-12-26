@@ -135,7 +135,9 @@
         "remotes": { "type": "array", "items": { "type": "string" } },
         "connecting_remotes": { "type": "array", "items": { "type": "string" } },
         "listeners": { "type": "array", "items": { "type": "string" } },
-        "remotes_truncated": { "type": "integer" }
+        "remotes_truncated": { "type": "integer" },
+        "connecting_remotes_truncated": { "type": "integer" },
+        "listeners_truncated": { "type": "integer" }
       }
     },
     "exportMeta": {

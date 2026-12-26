@@ -2,7 +2,7 @@
 //! external commands, and never opens packet sockets.
 
 use crate::model::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::MetadataExt;
@@ -162,30 +162,55 @@ fn read_net_table_via(pid: u32, name: &str) -> std::io::Result<Vec<RawSocket>> {
 
 const NET_TABLES: [&str; 4] = ["tcp", "tcp6", "udp", "udp6"];
 
+/// True when `pid` still has the recorded start time and sits in netns `ns`.
+/// Guards table reads against PID reuse and namespace changes mid-scan.
+fn pid_in_netns(pid: u32, start_time_ticks: u64, ns: u64) -> bool {
+    identity_unchanged(pid, start_time_ticks)
+        && fs::read_link(format!("/proc/{pid}/ns/net"))
+            .ok()
+            .and_then(|p| netns_inum(&p))
+            == Some(ns)
+}
+
 /// Read socket tables for every network namespace that contains at least one
 /// fd-visible process. Each table is read once via a representative PID and
 /// tagged with its namespace inode so attribution cannot cross namespaces.
-fn read_all_sockets(scan: &FdScan) -> Vec<RawSocket> {
-    // netns inum -> candidate pids (a representative may exit mid-scan)
-    let mut reps: BTreeMap<u64, Vec<u32>> = BTreeMap::new();
-    for (&pid, &ns) in &scan.pid_netns {
-        reps.entry(ns).or_default().push(pid);
+/// Returns the sockets plus the number of namespaces that yielded at least
+/// one validated table.
+fn read_all_sockets(scan: &FdScan) -> (Vec<RawSocket>, u32) {
+    // netns inum -> candidate (pid, start_time_ticks)
+    let mut reps: BTreeMap<u64, Vec<(u32, u64)>> = BTreeMap::new();
+    for (&pid, &(ns, start)) in &scan.pid_netns {
+        reps.entry(ns).or_default().push((pid, start));
     }
     let mut v = Vec::new();
+    let mut scanned = 0u32;
     for (&ns, pids) in &reps {
+        let mut ns_read = false;
         for t in NET_TABLES {
-            for pid in pids {
-                if let Ok(mut sockets) = read_net_table_via(*pid, t) {
-                    for s in &mut sockets {
-                        s.netns = ns;
-                    }
-                    v.extend(sockets);
-                    break;
+            for &(pid, start) in pids {
+                if !pid_in_netns(pid, start, ns) {
+                    continue;
                 }
+                let Ok(mut sockets) = read_net_table_via(pid, t) else {
+                    continue;
+                };
+                // Revalidate after the read: if the PID was reused or moved
+                // namespaces while the table was being read, discard it.
+                if !pid_in_netns(pid, start, ns) {
+                    continue;
+                }
+                for s in &mut sockets {
+                    s.netns = ns;
+                }
+                v.extend(sockets);
+                ns_read = true;
+                break;
             }
         }
+        scanned += u32::from(ns_read);
     }
-    v
+    (v, scanned)
 }
 
 /// Parse `/proc/net/dev`.
@@ -224,8 +249,9 @@ struct FdScan {
     /// (socket inode, netns inum) -> unique owning (pid, name, start_time_ticks)
     /// tuples. Socket inodes are only unique within a network namespace.
     owners: OwnerMap,
-    /// pid -> network-namespace inode (`net:[N]` -> N), for fd-visible pids.
-    pid_netns: HashMap<u32, u64>,
+    /// pid -> (network-namespace inode, process start ticks) for fd-visible
+    /// pids whose identity was still valid when recorded.
+    pid_netns: HashMap<u32, (u64, u64)>,
     pids_scanned: u32,
     pids_fd_visible: u32,
     pids_permission_denied: u32,
@@ -483,7 +509,7 @@ fn scan_fds(euid: u32) -> FdScan {
         else {
             continue;
         };
-        scan.pid_netns.insert(pid, netns);
+        scan.pid_netns.insert(pid, (netns, start));
         let mut inodes = Vec::new();
         for fd in fds.flatten() {
             let Ok(link) = fs::read_link(fd.path()) else {
@@ -500,6 +526,9 @@ fn scan_fds(euid: u32) -> FdScan {
             inodes.push(inode);
         }
         if !identity_unchanged(pid, start) {
+            // The PID was reused mid-scan: drop the namespace record so
+            // read_all_sockets cannot read tables through the wrong process.
+            scan.pid_netns.remove(&pid);
             continue;
         }
         for inode in inodes {
@@ -521,7 +550,6 @@ pub fn activity_score(established: u32, connecting: u32, other_non_listening: u3
         .saturating_add(other_non_listening)
 }
 
-/// Collect one point-in-time snapshot. Pure read of `/proc`.
 fn capped_keys(map: BTreeMap<String, ()>, cap: usize, truncated: &mut bool) -> Vec<String> {
     let mut keys: Vec<String> = map.into_keys().collect();
     if keys.len() > cap {
@@ -531,14 +559,14 @@ fn capped_keys(map: BTreeMap<String, ()>, cap: usize, truncated: &mut bool) -> V
     keys
 }
 
+/// Collect one point-in-time snapshot. Pure read of `/proc`.
 pub fn collect_snapshot(ts_ms: i64) -> Snapshot {
     let euid = effective_uid();
     let scan = scan_fds(euid);
     // Socket tables are read per network namespace discovered during the fd
     // scan, so containers and other namespaces are covered, not just the
     // collector's own namespace.
-    let raw = read_all_sockets(&scan);
-    let netns_scanned = scan.pid_netns.values().collect::<BTreeSet<_>>().len() as u32;
+    let (raw, netns_scanned) = read_all_sockets(&scan);
     build_snapshot(ts_ms, raw, scan, euid, read_ifaces(), netns_scanned)
 }
 
@@ -709,14 +737,20 @@ fn build_snapshot(
     let users = read_passwd_users();
     let mut processes = Vec::with_capacity(aggs.len());
     for ((pid, _start), a) in aggs {
-        let mut truncated = false;
-        let remotes = capped_keys(a.remotes, MAX_REMOTES_PER_PROCESS, &mut truncated);
+        let mut remotes_truncated = false;
+        let remotes = capped_keys(a.remotes, MAX_REMOTES_PER_PROCESS, &mut remotes_truncated);
+        let mut connecting_remotes_truncated = false;
         let connecting_remotes = capped_keys(
             a.connecting_remotes,
             MAX_REMOTES_PER_PROCESS,
-            &mut truncated,
+            &mut connecting_remotes_truncated,
         );
-        let listeners = capped_keys(a.listeners, MAX_LISTENERS_PER_PROCESS, &mut truncated);
+        let mut listeners_truncated = false;
+        let listeners = capped_keys(
+            a.listeners,
+            MAX_LISTENERS_PER_PROCESS,
+            &mut listeners_truncated,
+        );
         let deep = deep_proc(pid, a.start_time_ticks, &users);
         processes.push(ProcInfo {
             pid,
@@ -730,7 +764,9 @@ fn build_snapshot(
             remotes,
             connecting_remotes,
             listeners,
-            remotes_truncated: truncated,
+            remotes_truncated,
+            connecting_remotes_truncated,
+            listeners_truncated,
             ppid: deep.ppid,
             uid: deep.uid,
             user: deep.user,
@@ -1144,5 +1180,57 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         assert!(!json.contains("payload"));
         assert!(!json.contains("payload_bytes"));
+    }
+
+    #[test]
+    fn table_reads_reject_stale_identity_or_namespace() {
+        let pid = std::process::id();
+        let start = process_start_time(pid);
+        let ns = netns_inum(&fs::read_link("/proc/self/ns/net").unwrap()).unwrap();
+        assert!(pid_in_netns(pid, start, ns));
+        assert!(!pid_in_netns(pid, start + 1, ns));
+        assert!(!pid_in_netns(pid, start, ns + 1));
+
+        let scan = |recorded_start| FdScan {
+            owners: HashMap::new(),
+            pid_netns: HashMap::from([(pid, (ns, recorded_start))]),
+            pids_scanned: 1,
+            pids_fd_visible: 1,
+            pids_permission_denied: 0,
+        };
+        let (sockets, scanned) = read_all_sockets(&scan(start + 1));
+        assert!(sockets.is_empty());
+        assert_eq!(scanned, 0);
+        assert_eq!(read_all_sockets(&scan(start)).1, 1);
+    }
+
+    #[test]
+    fn listener_cap_does_not_mark_destination_lists_truncated() {
+        let raw: Vec<RawSocket> = (0..=MAX_LISTENERS_PER_PROCESS)
+            .map(|i| RawSocket {
+                proto: "tcp".into(),
+                local: format!("127.0.0.1:{}", 2000 + i),
+                remote: None,
+                state: "listen".into(),
+                inode: 100 + i as u64,
+                uid: 1000,
+                netns: 4026531840,
+            })
+            .collect();
+        let owners = raw
+            .iter()
+            .map(|s| ((s.inode, s.netns), vec![(10u32, "a".to_string(), 1u64)]))
+            .collect();
+        let scan = FdScan {
+            owners,
+            pid_netns: HashMap::new(),
+            pids_scanned: 1,
+            pids_fd_visible: 1,
+            pids_permission_denied: 0,
+        };
+        let snap = build_snapshot(123, raw, scan, 1000, vec![], 1);
+        assert!(snap.processes[0].listeners_truncated);
+        assert!(!snap.processes[0].remotes_truncated);
+        assert!(!snap.processes[0].connecting_remotes_truncated);
     }
 }

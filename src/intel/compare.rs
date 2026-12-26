@@ -83,7 +83,7 @@ fn window_stats<'a>(
             acc.peak_sockets = acc.peak_sockets.max(p.sockets);
             acc.peak_activity = acc.peak_activity.max(p.activity);
             acc.max_listening = acc.max_listening.max(p.listening);
-            acc.remotes_truncated |= p.remotes_truncated != 0;
+            acc.remotes_truncated |= p.destinations_incomplete();
             for endpoint in endpoints_of(p) {
                 if let Some(port) = remote_port(endpoint) {
                     acc.ports.insert(port);

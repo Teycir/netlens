@@ -98,6 +98,8 @@ struct HistAcc {
     listeners: BTreeSet<String>,
     /// Any baseline sample had its remote-endpoint list truncated.
     dest_truncated: bool,
+    /// Any baseline sample had its listener list truncated.
+    listeners_truncated: bool,
 }
 
 /// Confidence tiers for anomaly findings. `"high"` | `"medium"` | `"low"`.
@@ -119,8 +121,9 @@ impl Confidence {
 }
 
 /// Derive finding confidence from baseline depth, deviation magnitude, and
-/// observation completeness. Truncated endpoint observations cap confidence
-/// at `low` because destination diffs may be unreliable. Otherwise the score
+/// observation completeness. These are heuristic evidence-strength tiers, not
+/// calibrated probabilities. Truncation of the list a finding is derived from
+/// caps confidence at `low` because its diffs may be unreliable. Otherwise the score
 /// is baseline sample tier (0..=2) plus deviation-strength tier (0..=2):
 /// 0..=1 low, 2..=3 medium, 4 high.
 fn anomaly_confidence(baseline_samples: u32, strength: f64, incomplete: bool) -> Confidence {
@@ -285,13 +288,15 @@ pub fn anomalies_with_thresholds(
                     ports: BTreeSet::new(),
                     listeners: BTreeSet::new(),
                     dest_truncated: false,
+                    listeners_truncated: false,
                 });
                 acc.samples = acc.samples.saturating_add(1);
                 acc.first = acc.first.min(frame.ts_ms);
                 acc.sockets_sum = acc.sockets_sum.saturating_add(p.sockets as u64);
                 acc.sockets_max = acc.sockets_max.max(p.sockets);
                 acc.listening_max = acc.listening_max.max(p.listening);
-                acc.dest_truncated |= p.remotes_truncated != 0;
+                acc.dest_truncated |= p.destinations_incomplete();
+                acc.listeners_truncated |= p.listeners_incomplete();
                 for endpoint in endpoints_of(p) {
                     if let Some(port) = remote_port(endpoint) {
                         acc.ports.insert(port);
@@ -317,7 +322,7 @@ pub fn anomalies_with_thresholds(
             evaluated = evaluated.saturating_add(1);
             let latest_ts = latest.ts_ms;
             // Truncated destination lists make endpoint diffs unreliable.
-            let incomplete = p.remotes_truncated != 0 || acc.dest_truncated;
+            let incomplete = p.destinations_incomplete() || acc.dest_truncated;
 
             let mut new_destinations: Vec<&String> = Vec::new();
             let mut seen_new: BTreeSet<&str> = BTreeSet::new();
@@ -556,10 +561,12 @@ pub fn anomalies_with_thresholds(
                             .into(),
                     );
                 }
-                if p.remotes_truncated != 0 || acc.dest_truncated {
+                let listeners_incomplete = p.listeners_incomplete() || acc.listeners_truncated;
+                if listeners_incomplete {
                     limitations.push(
-                        "Remote-endpoint observations were truncated in this window; \
-                         unrelated findings may be affected."
+                        "Listener-endpoint observations were truncated in this window; \
+                         new-endpoint evidence may include false positives or miss real \
+                         changes."
                             .into(),
                     );
                 }
@@ -604,7 +611,7 @@ pub fn anomalies_with_thresholds(
                             (p.listening.saturating_sub(acc.listening_max))
                                 .max(new_listen_endpoints.len() as u32),
                         ),
-                        false,
+                        listeners_incomplete,
                     ),
                     false,
                 ));

@@ -150,6 +150,7 @@ pub fn timeline(
                 // emitting entries; only later changes are timeline events.
                 acc.seen_endpoints = endpoints_of(p).cloned().collect::<BTreeSet<_>>();
                 acc.deep = deep_signature(p);
+                acc.dest_truncated = p.destinations_incomplete();
                 entries.push(entry(
                     "process_observed",
                     p,
@@ -178,7 +179,7 @@ pub fn timeline(
             } else {
                 acc.last = frame.ts_ms;
                 // New destinations since the previous samples.
-                let low = p.remotes_truncated != 0 || acc.dest_truncated;
+                let low = p.destinations_incomplete() || acc.dest_truncated;
                 for ep in endpoints_of(p) {
                     if acc.seen_endpoints.insert(ep.clone())
                         && acc.dest_entries < MAX_DEST_ENTRIES_PER_IDENTITY
@@ -292,7 +293,7 @@ pub fn timeline(
                     ));
                 }
                 acc.deep = sig;
-                acc.dest_truncated |= p.remotes_truncated != 0;
+                acc.dest_truncated |= p.destinations_incomplete();
             }
             acc.name = p.name.clone();
             acc.samples = acc.samples.saturating_add(1);

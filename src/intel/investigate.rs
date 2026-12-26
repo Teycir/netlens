@@ -151,8 +151,8 @@ pub fn investigate(
         && !b.baseline_ready
     {
         limitations.push(format!(
-            "Baseline is not ready: {} sample(s) in the window, at least {} required.",
-            b.samples_in_window, min_samples
+            "Baseline is not ready: {} earlier sample(s) in the window, at least {} required.",
+            b.earlier_samples_in_window, min_samples
         ));
     }
     if subject.is_some() && events_derivation == "none" {

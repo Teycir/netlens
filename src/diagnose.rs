@@ -728,6 +728,8 @@ mod tests {
             remotes: vec![],
             connecting_remotes: vec!["198.51.100.9:443".into()],
             remotes_truncated: 0,
+            connecting_remotes_truncated: 0,
+            listeners_truncated: 0,
             ..Default::default()
         }
     }
@@ -863,6 +865,8 @@ mod tests {
                     remotes: vec![],
                     connecting_remotes: vec![],
                     remotes_truncated: 0,
+                    connecting_remotes_truncated: 0,
+                    listeners_truncated: 0,
                     ..Default::default()
                 },
             ))

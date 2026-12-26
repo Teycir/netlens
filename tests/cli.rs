@@ -618,6 +618,8 @@ fn baselines_and_anomalies_commands_report_evidence() {
         remotes: vec!["10.0.0.5:443".into()],
         connecting_remotes: vec![],
         remotes_truncated: 0,
+        connecting_remotes_truncated: 0,
+        listeners_truncated: 0,
         ..Default::default()
     };
     for i in 0..6 {
@@ -642,6 +644,8 @@ fn baselines_and_anomalies_commands_report_evidence() {
         ],
         connecting_remotes: vec![],
         remotes_truncated: 0,
+        connecting_remotes_truncated: 0,
+        listeners_truncated: 0,
         ..Default::default()
     };
     let mut latest = empty_frame(now);
@@ -758,6 +762,8 @@ fn investigate_and_compare_commands_report_evidence() {
         remotes: vec!["10.0.0.5:443".into()],
         connecting_remotes: vec![],
         remotes_truncated: 0,
+        connecting_remotes_truncated: 0,
+        listeners_truncated: 0,
         ..Default::default()
     };
     let changed = ProcFrame {
@@ -772,6 +778,8 @@ fn investigate_and_compare_commands_report_evidence() {
         remotes: vec!["10.0.0.5:443".into(), "203.0.113.9:8443".into()],
         connecting_remotes: vec![],
         remotes_truncated: 0,
+        connecting_remotes_truncated: 0,
+        listeners_truncated: 0,
         ..Default::default()
     };
     for (offset, proc) in [
@@ -861,6 +869,8 @@ fn timeline_command_reconstructs_incident() {
         remotes: vec!["10.0.0.5:443".into()],
         connecting_remotes: vec![],
         remotes_truncated: 0,
+        connecting_remotes_truncated: 0,
+        listeners_truncated: 0,
         ..Default::default()
     };
     let changed = ProcFrame {
@@ -875,6 +885,8 @@ fn timeline_command_reconstructs_incident() {
         remotes: vec!["10.0.0.5:443".into(), "203.0.113.9:8443".into()],
         connecting_remotes: vec![],
         remotes_truncated: 0,
+        connecting_remotes_truncated: 0,
+        listeners_truncated: 0,
         ..Default::default()
     };
     for (offset, proc) in [(-30_000, base.clone()), (-10_000, changed)] {
@@ -955,6 +967,8 @@ fn deep_attribution_graph_and_history_commands_report_evidence() {
         connecting_remotes: vec![],
         listeners: vec!["0.0.0.0:8080".into()],
         remotes_truncated: 0,
+        connecting_remotes_truncated: 0,
+        listeners_truncated: 0,
         ppid: Some(1),
         uid: Some(1000),
         user: Some("alice".into()),

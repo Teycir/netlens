@@ -348,13 +348,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.10.2  
-**Tests:** 134 passing (110 unit, 20 CLI integration, 4 schema conformance)  
+**Version:** v0.10.3  
+**Tests:** 141 passing (117 unit, 20 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
 Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, timeline reconstruction, MCP protocol/tool handling, and log formatting/filtering.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.10.2 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.10.3 as a release candidate for local use and testing.
 
 ---
 
@@ -373,6 +373,20 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 ## 📜 Changelog
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
+
+### v0.10.3 — 2026-12-27
+
+**Fixed**
+- Network-namespace socket tables are read only through a PID whose start time and namespace still match, checked before and after the read. `coverage.netns_scanned` counts only validated namespaces.
+- `timeline` marks destination entries `low` confidence when the first sample of an identity was truncated.
+- `baseline_ready` now counts earlier samples only, matching the anomaly engine.
+- Requesting zero recent history frames returns none.
+- History and event readers discard records over 16 MiB without buffering them whole.
+- Remote, connecting, and listener truncation are tracked separately (`connecting_remotes_truncated` and `listeners_truncated` are new), and confidence follows the list each finding uses.
+
+**Testing**
+- 141 tests passing: 117 unit, 20 CLI integration, 4 schema conformance.
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.10.2 — 2026-12-26
 

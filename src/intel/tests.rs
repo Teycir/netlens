@@ -33,6 +33,8 @@ fn pf(
         remotes: remotes.iter().map(|s| s.to_string()).collect(),
         connecting_remotes: vec![],
         remotes_truncated: 0,
+        connecting_remotes_truncated: 0,
+        listeners_truncated: 0,
         ..Default::default()
     }
 }
@@ -490,4 +492,97 @@ fn baselines_report_known_listen_endpoints() {
     );
     assert!(!data.processes[0].listen_endpoints_truncated);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn timeline_treats_truncated_first_sample_as_incomplete_baseline() {
+    let now = 80_000_000i64;
+    let mut first = pf(10, 100, "python", 1, 0, &["10.0.0.5:443"]);
+    first.remotes_truncated = 1;
+    let second = pf(
+        10,
+        100,
+        "python",
+        2,
+        0,
+        &["10.0.0.5:443", "198.51.100.9:80"],
+    );
+    let frames = vec![
+        frame(now - 2000, vec![first]),
+        frame(now - 1000, vec![second]),
+    ];
+    let (store, dir) = store_with("timeline-first-truncated", &frames);
+    let (_, data) = timeline(&store, 60, None, 500, now);
+    let dest = data
+        .entries
+        .iter()
+        .find(|e| e.category == "new_destination")
+        .expect("new_destination entry");
+    assert_eq!(dest.confidence, "low");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn baseline_readiness_counts_only_earlier_samples() {
+    let now = 90_000_000i64;
+    let proc = pf(10, 100, "python", 1, 0, &["10.0.0.5:443"]);
+    let frames: Vec<Frame> = (0..6)
+        .map(|i| frame(now - 7000 + i * 1000, vec![proc.clone()]))
+        .collect();
+    let (store, dir) = store_with("readiness", &frames);
+    let (_, data) = baselines(&store, 60, None, 6, 50, now);
+    assert!(!data.processes[0].baseline_ready);
+    store.append_frame(&frame(now - 500, vec![proc])).unwrap();
+    let (_, data) = baselines(&store, 60, None, 6, 50, now);
+    assert!(data.processes[0].baseline_ready);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn listener_and_destination_truncation_are_independent() {
+    let now = 95_000_000i64;
+    let run = |name: &str, mutate: fn(&mut ProcFrame)| {
+        let mut base = pf(55, 700, "nginx", 4, 1, &["10.0.0.5:443"]);
+        base.listeners = vec!["0.0.0.0:80".into()];
+        let mut frames: Vec<Frame> = (0..12)
+            .map(|i| frame(now - 20_000 + i * 1000, vec![base.clone()]))
+            .collect();
+        let mut latest = base.clone();
+        latest.listening = 4;
+        latest.listeners = (80..84).map(|p| format!("0.0.0.0:{p}")).collect();
+        mutate(&mut latest);
+        frames.push(frame(now, vec![latest]));
+        let (store, dir) = store_with(name, &frames);
+        let (_, data) = anomalies(&store, 60, None, 6, 100, now + 1000);
+        let (_, base_data) = baselines(&store, 60, None, 6, 50, now + 1000);
+        let confidence = data
+            .anomalies
+            .iter()
+            .find(|a| a.kind == "new_listener")
+            .expect("new_listener finding")
+            .confidence
+            .clone();
+        let _ = std::fs::remove_dir_all(&dir);
+        (
+            confidence,
+            base_data.processes[0].listen_endpoints_truncated,
+        )
+    };
+    assert_eq!(run("trunc-none", |_| {}), ("high".to_string(), false));
+    assert_eq!(
+        run("trunc-remote", |p| p.remotes_truncated = 1),
+        ("high".to_string(), false)
+    );
+    assert_eq!(
+        run("trunc-listener", |p| p.listeners_truncated = 1),
+        ("low".to_string(), true)
+    );
+    // v0.10.2 history: one combined flag alongside a full listener list.
+    assert_eq!(
+        run("trunc-legacy", |p| {
+            p.remotes_truncated = 1;
+            p.listeners = (80..96).map(|n| format!("0.0.0.0:{n}")).collect();
+        }),
+        ("low".to_string(), true)
+    );
 }

@@ -76,6 +76,14 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] Baseline rows expose `earlier_samples_in_window`, the count anomaly readiness is judged against.
 - [x] MCP `initialize` negotiates the protocol version against a supported list instead of echoing any request.
 
+## Review hardening (v0.10.3)
+
+- [x] Namespace table reads revalidate PID start time and namespace before and after reading.
+- [x] Timeline and baseline readiness treat incomplete or insufficient baselines consistently.
+- [x] History readers cap record size; zero-frame reads return nothing.
+- [x] Separate truncation flags for remote, connecting, and listener endpoints.
+- [ ] History trimming still loads the whole file; make it streaming.
+
 ## Later
 
 - [ ] OpenTelemetry or Prometheus export after the local JSON contracts are stable.

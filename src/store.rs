@@ -76,65 +76,96 @@ pub struct CollectorLock {
     pub path: PathBuf,
 }
 
-/// Trim a chronological JSONL file to a fresh suffix that fits the byte budget.
-/// Malformed lines are skipped. When `keep_oversize_newest` is true, the newest
-/// fresh record is retained even if it alone exceeds `max_bytes`; strict callers
-/// pass false so the file never exceeds the cap.
-/// Chunk size for backward reads. Bounds memory regardless of file size.
+/// Chunk size for backward reads.
 const REV_READ_CHUNK: usize = 256 * 1024;
+
+/// Largest JSONL record readers return. Longer records are discarded without
+/// being buffered whole, which bounds reader memory for any file size.
+const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
 /// Visit the lines of a file from newest to oldest without loading it whole.
 /// `visit` returns false to stop early. A missing file yields no lines; other
-/// I/O errors are returned. Lines that are not valid UTF-8 are skipped.
-fn for_each_line_rev(path: &Path, mut visit: impl FnMut(&str) -> bool) -> std::io::Result<()> {
+/// I/O errors are returned. Lines that are not valid UTF-8 or exceed
+/// `MAX_RECORD_BYTES` are skipped.
+fn for_each_line_rev(path: &Path, visit: impl FnMut(&str) -> bool) -> std::io::Result<()> {
+    for_each_line_rev_capped(path, MAX_RECORD_BYTES, visit)
+}
+
+fn for_each_line_rev_capped(
+    path: &Path,
+    max_record: usize,
+    mut visit: impl FnMut(&str) -> bool,
+) -> std::io::Result<()> {
     let mut file = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
+    let mut emit = |line: &[u8]| -> bool {
+        if line.is_empty() || line.len() > max_record {
+            return true;
+        }
+        std::str::from_utf8(line).map_or(true, &mut visit)
+    };
     let mut pos = file.metadata()?.len();
-    // Bytes of the oldest line seen so far that may continue into older data.
+    // Tail of the line that continues into older data.
     let mut pending: Vec<u8> = Vec::new();
+    // Set while skipping a line already known to exceed the cap.
+    let mut oversized = false;
     let mut chunk = vec![0u8; REV_READ_CHUNK];
     while pos > 0 {
         let start = pos.saturating_sub(REV_READ_CHUNK as u64);
         let len = (pos - start) as usize;
         file.seek(SeekFrom::Start(start))?;
         file.read_exact(&mut chunk[..len])?;
-        let mut combined = Vec::with_capacity(len + pending.len());
-        combined.extend_from_slice(&chunk[..len]);
-        combined.extend_from_slice(&pending);
-        pending.clear();
-        // Everything before the first '\n' may be the tail of a line that
-        // started in an older chunk; keep it for the next iteration.
-        let Some(nl) = combined.iter().position(|&b| b == b'\n') else {
-            pending = combined;
-            pos = start;
+        pos = start;
+        let data = &chunk[..len];
+        let Some(last_nl) = data.iter().rposition(|&b| b == b'\n') else {
+            if !oversized {
+                if pending.len() + len > max_record {
+                    oversized = true;
+                    pending.clear();
+                } else {
+                    pending.splice(0..0, data.iter().copied());
+                }
+            }
             continue;
         };
-        pending.extend_from_slice(&combined[..nl]);
-        for line in combined[nl + 1..].split(|&b| b == b'\n').rev() {
-            if line.is_empty() {
-                continue;
-            }
-            let Ok(text) = std::str::from_utf8(line) else {
-                continue;
-            };
-            if !visit(text) {
+        // The bytes after the last newline, plus `pending`, form one line.
+        let tail = &data[last_nl + 1..];
+        if !oversized && tail.len() + pending.len() <= max_record {
+            let mut line = tail.to_vec();
+            line.extend_from_slice(&pending);
+            if !emit(&line) {
                 return Ok(());
             }
         }
-        pos = start;
+        oversized = false;
+        pending.clear();
+        let mut parts = data[..last_nl].rsplit(|&b| b == b'\n').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_some() {
+                if !emit(part) {
+                    return Ok(());
+                }
+            } else if part.len() > max_record {
+                oversized = true;
+            } else {
+                pending.extend_from_slice(part);
+            }
+        }
     }
     // `pending` is the first line of the file.
-    if !pending.is_empty()
-        && let Ok(text) = std::str::from_utf8(&pending)
-    {
-        let _ = visit(text);
+    if !oversized {
+        emit(&pending);
     }
     Ok(())
 }
 
+/// Trim a chronological JSONL file to a fresh suffix that fits the byte budget.
+/// Malformed lines are skipped. When `keep_oversize_newest` is true, the newest
+/// fresh record is retained even if it alone exceeds `max_bytes`; strict callers
+/// pass false so the file never exceeds the cap.
 fn trim_jsonl<T: DeserializeOwned>(
     path: &Path,
     retention_s: u64,
@@ -449,6 +480,9 @@ impl Store {
     }
 
     pub fn try_read_recent_frames(&self, n: usize) -> std::io::Result<Vec<Frame>> {
+        if n == 0 {
+            return Ok(Vec::new());
+        }
         let mut frames: Vec<Frame> = Vec::new();
         for_each_line_rev(&self.history_path(), |line| {
             if let Ok(f) = serde_json::from_str::<Frame>(line) {
@@ -1080,5 +1114,34 @@ mod tests {
             !heartbeat_fresh(&hb, 11_000),
             "dead pid must be stale immediately"
         );
+    }
+
+    #[test]
+    fn zero_recent_frames_returns_nothing() {
+        let dir = tmpdir("recent-zero");
+        let store = Store::at(&dir);
+        store.append_frame(&frame(1)).unwrap();
+        assert!(store.try_read_recent_frames(0).unwrap().is_empty());
+        assert_eq!(store.try_read_recent_frames(1).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reverse_line_reader_discards_oversized_records() {
+        let dir = tmpdir("oversized");
+        let path = dir.join("lines.jsonl");
+        let huge = "x".repeat(REV_READ_CHUNK * 3);
+        let exact = "e".repeat(64);
+        let over = "o".repeat(65);
+        let content = format!("{huge}\nfirst\n{huge}\n{exact}\n{over}\nlast\n{huge}");
+        fs::write(&path, content).unwrap();
+        let mut seen: Vec<String> = Vec::new();
+        for_each_line_rev_capped(&path, 64, |l| {
+            seen.push(l.to_string());
+            true
+        })
+        .unwrap();
+        assert_eq!(seen, vec!["last".to_string(), exact, "first".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

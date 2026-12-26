@@ -689,7 +689,7 @@ pub fn processes(
                 first_seen: iso_utc_from_ms(a.first),
                 last_seen: iso_utc_from_ms(a.last),
                 remote_endpoints: remotes,
-                remote_endpoints_truncated: trunc || a.latest.remotes_truncated != 0,
+                remote_endpoints_truncated: trunc || a.latest.destinations_incomplete(),
                 activity_unit: "connection_activity_score_not_bytes",
             }
         })
@@ -1103,6 +1103,8 @@ mod tests {
                 remotes: vec!["203.0.113.9:443".into(), "10.0.0.2:22".into()],
                 connecting_remotes: vec![],
                 remotes_truncated: 0,
+                connecting_remotes_truncated: 0,
+                listeners_truncated: 0,
                 ..Default::default()
             }],
             sockets_total: 1,
@@ -1392,6 +1394,8 @@ mod tests {
                         remotes: vec![],
                         connecting_remotes: vec![],
                         remotes_truncated: 0,
+                        connecting_remotes_truncated: 0,
+                        listeners_truncated: 0,
                         ..Default::default()
                     }],
                     sockets_total: 1,

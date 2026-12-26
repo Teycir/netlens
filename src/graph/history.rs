@@ -199,7 +199,7 @@ pub fn process_history(
             acc.max_listening = acc.max_listening.max(p.listening);
             acc.listening_seen |= p.listening > 0;
             acc.hours.insert(hour);
-            acc.destinations_truncated |= p.remotes_truncated != 0;
+            acc.destinations_truncated |= p.destinations_incomplete();
             for ep in endpoints_of(p) {
                 acc.destinations.insert(ep.clone());
             }

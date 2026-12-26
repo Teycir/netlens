@@ -124,7 +124,7 @@ Filters: `--process <pid|name|pid@start_time_ticks>` (exact name case-insensitiv
   (`known_remote_endpoints` is capped at 32 and sorted; `known_ports`,
   `known_listen_endpoints`, `active_hours_utc`, and `active_days_utc` are
   sorted; `baseline_ready` is
-  true when `samples_in_window >= min_baseline_samples`. `active_days_utc`
+  true when `earlier_samples_in_window >= min_baseline_samples`. `active_days_utc`
   holds UTC weekdays 0=Sunday..6=Saturday. `earlier_samples_in_window`
   excludes the newest frame and is the count anomaly readiness is judged
   against: anomalies evaluate a process only when it has at least
@@ -154,12 +154,14 @@ skipped and counted in `processes_below_baseline`.
   falls back to count comparison and says so in `limitations`. Evidence may
   include `new_listen_endpoint` items.
 - `severity`: `info` | `notice` | `attention`; `confidence`: `high` | `medium` | `low`.
-  Severity and confidence are separate. Confidence combines three signals:
+  Severity and confidence are separate. Confidence is a heuristic
+  evidence-strength tier, not a calibrated probability. It combines three signals:
   baseline depth (earlier sample count), deviation magnitude (per-kind
   strength, e.g. burst ratio or baseline set size), and observation
   completeness. Destination-based findings (`new_destination`, `port_anomaly`,
   `destination_churn`) drop to `low` confidence and gain a truncation
-  limitation when endpoint observations were capped in the window. Every
+  limitation when endpoint observations were capped in the window.
+  `new_listener` does the same only when the listener list itself was capped. Every
   finding is a deviation from the local baseline, not proof of malicious
   activity.
 
@@ -230,7 +232,8 @@ Reconstructs a bounded incident timeline from stored history. Without
   without emitting events; only later changes appear. Entries are sorted by
   timestamp, capped at `limit`; `total_entries` reports the uncapped count.
 - `confidence` is `high` for direct observations and `low` when endpoint
-  observations were truncated (`remotes_truncated`), meaning destination
+  observations were truncated (`remotes_truncated` or
+  `connecting_remotes_truncated`), meaning destination
   entries may be incomplete or include false positives.
 - Entries describe local observations from stored `/proc` metadata samples,
   not packet captures; they are evidence for reconstruction, not proof of

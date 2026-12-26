@@ -148,6 +148,12 @@ pub struct ProcInfo {
     pub listeners: Vec<String>,
     /// True when `remotes` was capped.
     pub remotes_truncated: bool,
+    /// True when `connecting_remotes` was capped.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub connecting_remotes_truncated: bool,
+    /// True when `listeners` was capped.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub listeners_truncated: bool,
     /// Parent PID from `/proc/<pid>/stat`, when readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ppid: Option<u32>,
@@ -232,6 +238,10 @@ pub struct ProcFrame {
     pub listeners: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub remotes_truncated: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub connecting_remotes_truncated: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub listeners_truncated: u32,
     /// Optional deep attribution fields. Older history frames load as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ppid: Option<u32>,
@@ -284,6 +294,20 @@ impl ProcInfo {
 }
 
 impl ProcFrame {
+    /// True when either destination list was capped, so destination diffs may
+    /// be unreliable.
+    pub fn destinations_incomplete(&self) -> bool {
+        self.remotes_truncated != 0 || self.connecting_remotes_truncated != 0
+    }
+
+    /// True when `listeners` was capped. v0.10.2 folded listener truncation
+    /// into `remotes_truncated`, so a full list with that flag also counts.
+    pub fn listeners_incomplete(&self) -> bool {
+        self.listeners_truncated != 0
+            || (self.remotes_truncated != 0
+                && self.listeners.len() >= crate::collect::MAX_LISTENERS_PER_PROCESS)
+    }
+
     pub fn key(&self) -> ProcKey {
         ProcKey {
             pid: self.pid,
@@ -325,6 +349,8 @@ impl From<&Snapshot> for Frame {
                     connecting_remotes: p.connecting_remotes.clone(),
                     listeners: p.listeners.clone(),
                     remotes_truncated: u32::from(p.remotes_truncated),
+                    connecting_remotes_truncated: u32::from(p.connecting_remotes_truncated),
+                    listeners_truncated: u32::from(p.listeners_truncated),
                     ppid: p.ppid,
                     uid: p.uid,
                     user: p.user.clone(),

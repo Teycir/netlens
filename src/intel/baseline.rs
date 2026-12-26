@@ -19,7 +19,8 @@ pub struct ProcessBaseline {
     /// `min_baseline_samples` earlier samples, so `earlier_samples_in_window`
     /// is the count anomaly readiness is judged against.
     pub earlier_samples_in_window: u32,
-    /// True when the process has at least `min_baseline_samples` samples.
+    /// True when the process has at least `min_baseline_samples` earlier
+    /// samples, matching the anomaly engine.
     pub baseline_ready: bool,
     pub first_seen: String,
     pub last_seen: String,
@@ -70,6 +71,7 @@ struct BaselineAcc {
     hours: BTreeSet<u8>,
     days: BTreeSet<u8>,
     remotes_truncated: bool,
+    listeners_truncated: bool,
 }
 
 /// Build per-process baseline summaries from stored frames in the window.
@@ -115,6 +117,7 @@ pub fn baselines(
                 hours: BTreeSet::new(),
                 days: BTreeSet::new(),
                 remotes_truncated: false,
+                listeners_truncated: false,
             });
             acc.name = p.name.clone();
             acc.samples = acc.samples.saturating_add(1);
@@ -126,7 +129,8 @@ pub fn baselines(
             acc.peak_activity = acc.peak_activity.max(p.activity);
             acc.hours.insert(hour);
             acc.days.insert(day);
-            acc.remotes_truncated |= p.remotes_truncated != 0;
+            acc.remotes_truncated |= p.destinations_incomplete();
+            acc.listeners_truncated |= p.listeners_incomplete();
             for endpoint in endpoints_of(p) {
                 if let Some(port) = remote_port(endpoint) {
                     acc.ports.insert(port);
@@ -150,13 +154,14 @@ pub fn baselines(
                 pid: a.pid,
                 start_time_ticks: a.start_time_ticks,
             });
+            let earlier = a.samples.saturating_sub(u32::from(in_latest));
             ProcessBaseline {
                 pid: a.pid,
                 start_time_ticks: a.start_time_ticks,
                 name: a.name,
                 samples_in_window: a.samples,
-                earlier_samples_in_window: a.samples.saturating_sub(u32::from(in_latest)),
-                baseline_ready: a.samples >= min_samples,
+                earlier_samples_in_window: earlier,
+                baseline_ready: earlier >= min_samples,
                 first_seen: iso_utc_from_ms(a.first),
                 last_seen: iso_utc_from_ms(a.last),
                 latest_sockets: a.latest_sockets,
@@ -167,7 +172,7 @@ pub fn baselines(
                 remote_endpoints_truncated: truncated || a.remotes_truncated,
                 known_ports: a.ports.into_iter().collect(),
                 known_listen_endpoints: listeners,
-                listen_endpoints_truncated: listen_truncated || a.remotes_truncated,
+                listen_endpoints_truncated: listen_truncated || a.listeners_truncated,
                 active_hours_utc: a.hours.into_iter().collect(),
                 active_days_utc: a.days.into_iter().collect(),
             }
@@ -184,7 +189,7 @@ pub fn baselines(
         truncated,
         baseline_note: "Baselines summarize connection metadata in the selected history \
                          window. Per-process byte counters are not read. Processes with \
-                         fewer than min_baseline_samples samples have baseline_ready=false."
+                         fewer than min_baseline_samples earlier samples have baseline_ready=false."
             .into(),
     };
     (loaded, data)
