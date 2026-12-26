@@ -348,7 +348,7 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 ## 🧪 Testing and Status
 
 **Version:** v0.7.0  
-**Tests:** 122 passing (100 unit, 18 CLI integration, 4 schema conformance)  
+**Tests:** 124 passing (101 unit, 19 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
 Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, MCP protocol/tool handling, and log formatting/filtering.

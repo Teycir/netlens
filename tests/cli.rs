@@ -2,7 +2,7 @@
 //! read-only queries over a live `/proc` snapshot and exercises the collector
 //! loop through `monitor`.
 
-use netlens::model::{Event, Frame, ProcFrame, Severity, iso_utc_from_ms, now_ms};
+use netlens::model::{Event, EvidenceItem, Frame, ProcFrame, Severity, iso_utc_from_ms, now_ms};
 use netlens::store::Store;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -1087,6 +1087,24 @@ fn explain_trace_and_report_commands_report_evidence() {
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("# NetLens incident report"), "{stdout}");
 
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "report",
+            "--since",
+            "60s",
+            "--process",
+            "4242@77",
+            "--redact",
+            "--format",
+            "md",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("## Parent chain"), "{stdout}");
+    assert!(stdout.contains("4242"), "{stdout}");
+    assert!(!stdout.contains("203.0.113.9"), "{stdout}");
+
     let out_path = state.join("incident-report.json");
     let out_arg = out_path.to_str().unwrap();
     let (code, _, stderr) = run(
@@ -1101,6 +1119,224 @@ fn explain_trace_and_report_commands_report_evidence() {
             .unwrap()
             .contains("203.0.113.9")
     );
+}
+
+#[test]
+fn event_filters_and_ambiguous_pid_selectors_report_evidence() {
+    let tmp = TempDir::new("filters");
+    let state = tmp.path();
+    let store = Store::at(state);
+    let now = now_ms();
+
+    // Two recorded identities sharing pid 77 (PID reuse) with no socket
+    // activity, so the detector derives no extra events.
+    let mut first = empty_frame(now - 5000);
+    first.procs = vec![ProcFrame {
+        pid: 77,
+        start_time_ticks: 10,
+        name: "oldproc".into(),
+        ..Default::default()
+    }];
+    let mut second = empty_frame(now);
+    second.procs = vec![
+        ProcFrame {
+            pid: 77,
+            start_time_ticks: 20,
+            name: "newproc".into(),
+            ..Default::default()
+        },
+        ProcFrame {
+            pid: 5,
+            start_time_ticks: 1,
+            name: "idle".into(),
+            ..Default::default()
+        },
+    ];
+    store.append_frame(&first).unwrap();
+    store.append_frame(&second).unwrap();
+
+    let mut fail = test_event(now - 4000);
+    fail.evidence = vec![EvidenceItem {
+        label: "remote".into(),
+        value: "198.51.100.4:443".into(),
+    }];
+    let spike = Event {
+        kind: "traffic_spike".into(),
+        severity: Severity::Attention,
+        pid: Some(7),
+        process: Some("firefox".into()),
+        title: "firefox showed a traffic spike".into(),
+        explanation: "Interface counters grew quickly.".into(),
+        ..test_event(now - 3000)
+    };
+    let info = Event {
+        kind: "new_process_activity".into(),
+        severity: Severity::Info,
+        pid: Some(9),
+        process: Some("sshd".into()),
+        title: "sshd started network activity".into(),
+        explanation: "A new process appeared with sockets.".into(),
+        ..test_event(now - 2000)
+    };
+    store.append_event(&fail).unwrap();
+    store.append_event(&spike).unwrap();
+    store.append_event(&info).unwrap();
+    drop(store);
+
+    let kinds = |stdout: &str| -> Vec<String> {
+        json_of(stdout)["data"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["kind"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let (code, stdout, stderr) = run(state, &["events", "--since", "60s", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(kinds(&stdout).len(), 3, "{stdout}");
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "events",
+            "--since",
+            "60s",
+            "--kind",
+            "traffic_spike",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(kinds(&stdout), vec!["traffic_spike".to_string()]);
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "events",
+            "--since",
+            "60s",
+            "--min-severity",
+            "notice",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let mut got = kinds(&stdout);
+    got.sort();
+    assert_eq!(
+        got,
+        vec![
+            "repeated_connection_failure".to_string(),
+            "traffic_spike".to_string()
+        ]
+    );
+
+    let (code, stdout, stderr) = run(
+        state,
+        &["events", "--since", "60s", "--search", "firefox", "--json"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(kinds(&stdout), vec!["traffic_spike".to_string()]);
+
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "events",
+            "--since",
+            "60s",
+            "--search",
+            "198.51.100.4",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        kinds(&stdout),
+        vec!["repeated_connection_failure".to_string()]
+    );
+
+    let (code, stdout, _) = run(
+        state,
+        &[
+            "events",
+            "--since",
+            "60s",
+            "--kind",
+            "no_such_kind",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(kinds(&stdout).len(), 0);
+
+    let (code, _, stderr) = run(
+        state,
+        &[
+            "events",
+            "--since",
+            "60s",
+            "--min-severity",
+            "bogus",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 2);
+    assert!(stderr.contains("min-severity"), "{stderr}");
+
+    // Ambiguous numeric PID: two recorded identities share pid 77.
+    let (code, stdout, stderr) = run(
+        state,
+        &[
+            "diagnose",
+            "--topic",
+            "connectivity",
+            "--process",
+            "77",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let diag = json_of(&stdout);
+    assert_eq!(
+        diag["data"]["subject_identities"].as_array().unwrap().len(),
+        2
+    );
+
+    let (code, stdout, stderr) = run(
+        state,
+        &["explain", "--process", "77", "--since", "60s", "--json"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let ex = json_of(&stdout);
+    assert_eq!(
+        ex["data"]["recorded_identities"].as_array().unwrap().len(),
+        2
+    );
+
+    let (code, stdout, stderr) = run(
+        state,
+        &["trace", "--process", "77", "--since", "60s", "--json"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let tr = json_of(&stdout);
+    assert_eq!(
+        tr["data"]["recorded_identities"].as_array().unwrap().len(),
+        2
+    );
+
+    // Exact identity selector resolves unambiguously.
+    let (code, stdout, stderr) = run(
+        state,
+        &["explain", "--process", "77@20", "--since", "60s", "--json"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let ex = json_of(&stdout);
+    assert_eq!(
+        ex["data"]["recorded_identities"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(ex["data"]["subject"]["name"], "newproc");
 }
 
 #[test]

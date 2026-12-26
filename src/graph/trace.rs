@@ -447,4 +447,61 @@ mod tests {
         assert!(limited.truncated);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn trace_stops_on_parent_cycle_and_self_parent() {
+        let dir = std::env::temp_dir().join(format!(
+            "netlens-trace-cycle-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::at(&dir);
+        let now = 50_000_000i64;
+        let a = ProcFrame {
+            pid: 100,
+            start_time_ticks: 10,
+            name: "a".into(),
+            ppid: Some(200),
+            ..Default::default()
+        };
+        let b = ProcFrame {
+            pid: 200,
+            start_time_ticks: 20,
+            name: "b".into(),
+            ppid: Some(100),
+            ..Default::default()
+        };
+        let self_parent = ProcFrame {
+            pid: 300,
+            start_time_ticks: 30,
+            name: "loopy".into(),
+            ppid: Some(300),
+            ..Default::default()
+        };
+        store
+            .append_frame(&frame(now, vec![a, b, self_parent]))
+            .unwrap();
+
+        let (_, cyclic) = trace(&store, 60, "100@10", 8, now + 1000);
+        assert_eq!(cyclic.chain.len(), 2, "100 -> 200, then cycle stops");
+        assert_eq!(cyclic.edges.len(), 1);
+        assert!(
+            cyclic
+                .limitations
+                .iter()
+                .any(|l| l.contains("repeated process identity")),
+            "{:?}",
+            cyclic.limitations
+        );
+
+        let (_, loopy) = trace(&store, 60, "300@30", 8, now + 1000);
+        assert_eq!(loopy.chain.len(), 1, "self-parent cannot be resolved");
+        assert!(loopy.edges.is_empty());
+
+        let (_, none) = trace(&store, 60, "no-such", 8, now + 1000);
+        assert!(none.chain.is_empty());
+        assert!(none.subject.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
