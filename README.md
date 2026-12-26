@@ -33,7 +33,7 @@ No packet capture. No payloads. No configuration changes. Just clear answers abo
 
 <br>
 
-[Quick Start](#-quick-start) · [Commands](#-commands) · [Agent Interface](#-agent-interface) · [Privacy](#-privacy-and-safety) · [Report Bug](https://github.com/Teycir/netlens/issues)
+[Demo](#️-terminal-preview) · [Quick Start](#-quick-start) · [Commands](#-commands) · [Agent Interface](#-agent-interface) · [Privacy](#-privacy-and-safety) · [Report Bug](https://github.com/Teycir/netlens/issues)
 
 </div>
 
@@ -43,11 +43,11 @@ No packet capture. No payloads. No configuration changes. Just clear answers abo
 
 - [Overview](#-overview)
 - [Features](#-features)
-- [Terminal Preview](#-terminal-preview)
+- [Terminal Preview](#️-terminal-preview)
 - [Quick Start](#-quick-start)
 - [Commands](#-commands)
 - [Activity Score](#-activity-score-not-bandwidth)
-- [TUI Keys](#-tui-keys)
+- [TUI Keys](#️-tui-keys)
 - [Agent Interface](#-agent-interface)
 - [Architecture](#️-architecture)
 - [Privacy and Safety](#-privacy-and-safety)
@@ -104,15 +104,9 @@ NetLens does not guess. When a socket cannot be attributed to one process, it sa
 
 ## 🖥️ Terminal Preview
 
-```text
-$ netlens status
-Monitoring : running (pid 4821, interval 2000 ms, history 37 samples / 18842 bytes)
-Sockets    : 54 total, 9 established, 1 connecting, 44 listening/unconnected
-Attribution: 41 attributed, 9 unattributed, 4 ambiguous (2 denied pids)
-Rate eth0  : rx 12.4 KiB/s tx 1.8 KiB/s
-Limits     : window 86400s max, limit 50..500 max, history cap 8388608 bytes
-Privacy    : Packet payloads are never collected. Firewall/routing configuration is never modified.
-```
+![Terminal demo: NetLens ranks three processes, diagnoses the unanswered connection attempts of sync-agent, then shows them in the TUI](docs/assets/demo.gif)
+
+<sub>Recorded with demo processes in an isolated network namespace, on documentation-only IP addresses. Regenerate it with [`docs/demo/demo.tape`](docs/demo/demo.tape).</sub>
 
 ```text
 $ netlens processes --sort-by activity
@@ -200,6 +194,9 @@ See [`docs/logging.md`](docs/logging.md) for levels, fields, and privacy notes.
 | `investigate` | no | One process: identity, baseline, anomalies, related events, limits, suggested checks |
 | `compare` | no | Compare two adjacent windows: A from `--since-a` to `--since-b`, B from `--since-b` to now |
 | `timeline` | no | Bounded incident timeline from stored history: observations, new destinations, listener increases, identity changes |
+| `explain` | no | Plain-language evidence summary for one process identity |
+| `trace` | no | One process identity and its parent chain across the window |
+| `report` | only when `--out` is given | Incident report in JSON or Markdown; `--redact` or `--yes` |
 | `network-graph` | no | Graph of process, parent, user, executable, namespace, endpoint, and port relationships |
 | `process-history` | no | Per-process first/last seen, destinations, listener counts, deep fields, identity changes |
 | `export` | only when `--out` is given | JSON or JSONL bundle; bounded frames and events; `--redact` or `--yes` |
@@ -214,10 +211,11 @@ All query commands accept `--json` and print **JSON to stdout, diagnostics to st
 
 - `--since`: duration suffix (`45s`, `10m`, `2h`, `1d`) or epoch seconds. Default window 600s, maximum 86,400s (24h); exceeding it is an error.
 - `--limit`: default 50, clamped to 1..500 for queries; export allows up to 5,000 frames and 2,000 events.
-- `compare`: requires `--since-a` greater than `--since-b` and both within the 24h maximum. Each change lists new destinations, new ports, and peak deltas.
+- `compare`: requires `--since-a` greater than `--since-b` and both within the 24h maximum. Each change lists new destinations, new ports, and peak deltas. If either window is empty, it returns a warning and no changes.
 - `network-graph`: caps output at 2000 nodes and 4000 edges, 32 endpoints per process, and uses `--limit` for process identities (default 50, max 500).
 - `monitor` defaults: interval 2000 ms, retention 3600s, per-file cap 8 MiB. Valid bounds: interval 250 ms–1 h, retention 1–86400 s, cap 1 KiB–1 GiB.
-- History and events are each capped per file. The collector trims older records before appending so successful collector operations under the single-writer model do not exceed the cap. Records larger than the cap are skipped and `limited` is reported.
+- History and events are each capped per file. The collector trims older records before appending so successful collector operations under the single-writer model do not exceed the cap. Records larger than the cap are skipped and `limited` is reported. An over-budget trim keeps about 75% of the cap.
+- Each sample records at most 256 events; overflow is counted in an `events_suppressed` event.
 
 ---
 
@@ -247,6 +245,7 @@ It is labelled as connection activity everywhere it appears. Interface-level `rx
 | `r` | Reload events |
 | `space` / `p` | Pause / resume collection |
 | `e` | Export redacted bundle (asks `y`) |
+| `?` / `h` | Help tab |
 | `q` / `Ctrl-C` | Quit |
 
 ---
@@ -349,7 +348,7 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 ## 🧪 Testing and Status
 
 **Version:** v0.10.3  
-**Tests:** 141 passing (117 unit, 20 CLI integration, 4 schema conformance)  
+**Tests:** 159 passing (134 unit, 21 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
 Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, timeline reconstruction, MCP protocol/tool handling, and log formatting/filtering.
@@ -376,7 +375,21 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 
 ### v0.10.3 — 2026-12-27
 
+**Security**
+- Links in the state directory are never followed, and directories owned by another user are refused.
+- Process-controlled text is sanitized, and executables are hashed through `/proc/<pid>/exe`.
+
+**Changed**
+- The default state directory is tightened to `0700`; an existing `NETLENS_STATE_DIR` keeps its permissions.
+- `compare` returns a warning and no changes when either window is empty.
+- An over-budget history trim keeps about 75% of the cap.
+- The per-sample event limit goes from 8 to 256, with overflow counted in `events_suppressed`.
+- JSON schemas list the new `pids_truncated` field. `libc` is now a direct dependency.
+
 **Fixed**
+- Per-endpoint failure events are kept.
+- `diagnose` process selection, slow-interval detection, new-endpoint evidence, IPv4-mapped address classes and process names ending in `)`.
+- Byte-safe history trimming, no error when piping into `head`, and report truncation, limits and unread network namespaces are stated.
 - Network-namespace socket tables are read only through a PID whose start time and namespace still match, checked before and after the read. `coverage.netns_scanned` counts only validated namespaces.
 - `timeline` marks destination entries `low` confidence when the first sample of an identity was truncated.
 - `baseline_ready` now counts earlier samples only, matching the anomaly engine.
@@ -385,7 +398,7 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 - Remote, connecting, and listener truncation are tracked separately (`connecting_remotes_truncated` and `listeners_truncated` are new), and confidence follows the list each finding uses.
 
 **Testing**
-- 141 tests passing: 117 unit, 20 CLI integration, 4 schema conformance.
+- 159 tests passing: 134 unit, 21 CLI integration, 4 schema conformance.
 - `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` pass.
 
 ### v0.10.2 — 2026-12-26
