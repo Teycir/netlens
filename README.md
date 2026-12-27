@@ -182,6 +182,8 @@ widget/install.sh --remove   # stop both from starting at login
 
 On GNOME 46 the widget is a Shell panel. After installing, restart GNOME Shell (X11: Alt+F2, `r`, Enter) or log in again; the installer switches user extensions on if they are off. Other GNOME versions get a plainer indicator menu, which needs GNOME's AppIndicator extension and has no stop control or report window. The installer needs `python3-gi` and `gir1.2-ayatanaappindicator3-0.1`.
 
+The screenshots use made-up programs in an isolated network namespace; regenerate them with [`docs/demo/screenshots.sh`](docs/demo/screenshots.sh). The owner names come from a small stand-in database.
+
 #### Stop and start
 
 Tap one Alt key twice quickly (less than 0.4 s apart) to stop the widget, and do the same to start it. That means the same key, twice in a row, not both Alt keys pressed together. The "Stop widget" button stops it too. Stopping hides the widget and ends its polling; the collector keeps recording. A stopped widget starts again at your next login.
@@ -190,11 +192,19 @@ To see the double tap from any window, `widget/gnome/alt_tap.py` reads X11 raw k
 
 #### Report window
 
-![NetLens report window showing totals, speed and socket graphs, sockets by state and top destinations (demo data)](docs/assets/report.png)
+![Report overview: totals, speed and socket graphs, sockets by state, and top destinations with their owners (demo data)](docs/assets/report.png)
+
+| Programs | Network |
+|---|---|
+| ![One timeline per program with open and peak connections (demo data)](docs/assets/programs.png) | ![Listening ports marked as open or local, with Mark as expected buttons, and sockets with destination owners (demo data)](docs/assets/network.png) |
+| **Events** | |
+| ![Anomalies, the list of behaviour marked as expected with Undo, and recent events (demo data)](docs/assets/events.png) | |
 
 "Open full report" opens a window with four tabs (Overview, Programs, Network, Events) covering the last 10 minutes or hour. Hover a graph to read its values, and use the refresh button for new data. It shows real addresses. The only thing it writes is your list of expected behaviour. It needs `python3-gi-cairo`, `gir1.2-gtk-4.0` and `gir1.2-adw-1`.
 
 #### Alerts
+
+<img src="docs/assets/alert.png" width="512" alt="Desktop notification: dev-server is listening on TCP port 8080, open to the network (demo data)">
 
 The panel raises a desktop notification when a program starts listening on a port open to the network, or an event reaches `attention` severity. Each finding is announced once, and whatever is already listening when alerts first run is recorded without a notification. UDP sockets on temporary ports (32768 and up) are not alerted on. A stopped or screen-locked widget raises nothing until it resumes.
 
@@ -414,13 +424,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.10.3, with unreleased changes on `main` (see the [changelog](CHANGELOG.md))  
+**Version:** v0.11.0 (see the [changelog](CHANGELOG.md))  
 **Tests:** 185 passing (159 unit, 22 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
 Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, timeline reconstruction, MCP protocol/tool handling, log formatting/filtering, non-UTF-8 process names, processes whose main thread has exited, damaged history bytes, malformed and oversized MCP input, and UDP clients and server shutdown.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.10.3 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.11.0 as a release candidate for local use and testing.
 
 ---
 
@@ -438,7 +448,7 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 
 ## 📜 Changelog
 
-The latest release, v0.10.3 (2026-12-27), tightens security around the state directory and process data, and fixes history trimming, diagnosis, and reporting. Changes on `main` since then stop unusual input from hiding processes or stopping the MCP server, reduce noisy anomaly findings, raise the default history cap to 16 MiB, and add a GNOME top-bar widget with a graphical report window.
+The latest release, v0.11.0 (2026-12-27), adds the GNOME top-bar widget and report window, desktop alerts, marks for expected behaviour and offline destination owners. It also stops unusual input from hiding processes or stopping the MCP server, reduces noisy anomaly findings and raises the default history cap to 16 MiB.
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full history.
 

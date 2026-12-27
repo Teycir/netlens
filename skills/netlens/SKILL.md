@@ -42,6 +42,7 @@ Live snapshots work with no setup. Baselines, anomalies, comparisons and timelin
 - Give the evidence and the confidence level. Candidate explanations are not confirmed causes.
 - The activity score counts connection states. It is not bandwidth.
 - An anomaly is a difference from local history, not proof of malicious activity.
+- `suppressed_expected` above 0 means the user marked findings as expected and they are not listed; say so, and point to `netlens expect list`.
 - `netlens_anomalies` judges samples from the last 60 s of history; `last_seen` says when. Raise `recent_s` to look further back.
 - Unattributed sockets usually belong to other users. Say so; do not escalate privileges on your own.
 

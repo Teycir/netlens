@@ -2,7 +2,7 @@
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this file. Small fixes use a patch tag.
 
-## Unreleased
+## v0.11.0 — 2026-12-27
 
 **Added**
 - Desktop alerts from the GNOME panel for new network-open listeners and `attention` events (`netlens alerts`).
