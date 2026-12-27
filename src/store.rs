@@ -15,7 +15,7 @@ pub const MAX_HISTORY_FRAMES_READ: usize = 20_000;
 /// Default retention window, seconds.
 pub const DEFAULT_RETENTION_S: u64 = 3600;
 /// Default max history file size, bytes.
-pub const DEFAULT_MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub const DEFAULT_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// Default sample interval, milliseconds.
 pub const DEFAULT_INTERVAL_MS: u64 = 2000;
 /// A heartbeat older than this multiple of the interval is stale.

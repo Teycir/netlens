@@ -213,7 +213,7 @@ All query commands accept `--json` and print **JSON to stdout, diagnostics to st
 - `--limit`: default 50, clamped to 1..500 for queries; export allows up to 5,000 frames and 2,000 events.
 - `compare`: requires `--since-a` greater than `--since-b` and both within the 24h maximum. Each change lists new destinations, new ports, and peak deltas. If either window is empty, it returns a warning and no changes.
 - `network-graph`: caps output at 2000 nodes and 4000 edges, 32 endpoints per process, and uses `--limit` for process identities (default 50, max 500).
-- `monitor` defaults: interval 2000 ms, retention 3600s, per-file cap 8 MiB. Valid bounds: interval 250 ms–1 h, retention 1–86400 s, cap 1 KiB–1 GiB.
+- `monitor` defaults: interval 2000 ms, retention 3600s, per-file cap 16 MiB. Valid bounds: interval 250 ms–1 h, retention 1–86400 s, cap 1 KiB–1 GiB.
 - History and events are each capped per file. The collector trims older records before appending so successful collector operations under the single-writer model do not exceed the cap. Records larger than the cap are skipped and `limited` is reported. An over-budget trim keeps about 75% of the cap.
 - Each sample records at most 256 events; overflow is counted in an `events_suppressed` event.
 
@@ -383,6 +383,7 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 **Changed**
 - `anomalies` judges every sample from the last 60 s, not only the newest (`--recent-s`; `0` restores the old behaviour), and lists at most 8 findings of a kind per process.
 - History and event trimming no longer loads the whole file.
+- The default per-file cap (`--max-bytes`) is 16 MiB, up from 8 MiB, so an hour of history fits on a busy desktop.
 - Lookups to a resolver on this host no longer count as destinations in `anomalies`.
 - A process that often reaches new destinations, such as a browser, gets `info` or `notice` findings with `low` confidence for them.
 
