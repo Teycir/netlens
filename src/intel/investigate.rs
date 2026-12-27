@@ -79,6 +79,7 @@ pub fn investigate(
             });
     }
 
+    let mut hidden = 0;
     let (baseline, anomalies_list, total_anomalies, anomalies_truncated) = if let Some(s) = &subject
     {
         let exact = format!("{}@{}", s.pid, s.start_time_ticks);
@@ -91,6 +92,7 @@ pub fn investigate(
             now,
         );
         let (_, adata) = anomalies(store, since_s, Some(&exact), min_samples, limit, now);
+        hidden = adata.suppressed_expected;
         (
             bdata.processes.into_iter().next(),
             adata.anomalies,
@@ -143,6 +145,11 @@ pub fn investigate(
          malicious activity."
             .into(),
     ];
+    if hidden > 0 {
+        limitations.push(format!(
+            "{hidden} finding(s) hidden because they are marked as expected."
+        ));
+    }
     if subject.is_none() {
         limitations.push(format!(
             "No process matched '{process}' in the selected window, or the selector is empty."

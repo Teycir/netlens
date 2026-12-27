@@ -22,3 +22,5 @@
 .netlens-button:hover, .netlens-button:focus { background-color: rgba(255,255,255,0.16); }
 .netlens-stop { color: #ff9b9b; }
 .popup-menu-content.netlens-menu { padding: 0; background-color: transparent; border: none; box-shadow: none; }
+.netlens-program { border-radius: 6px; padding: 1px 4px; }
+.netlens-program:hover, .netlens-program:focus { background-color: rgba(255,255,255,0.08); }

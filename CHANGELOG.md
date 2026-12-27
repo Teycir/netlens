@@ -5,6 +5,9 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 ## Unreleased
 
 **Added**
+- Desktop alerts from the GNOME panel for new network-open listeners and `attention` events (`netlens alerts`).
+- `netlens expect add|list|remove` marks behaviour as expected; `anomalies` reports how many findings that hid (`suppressed_expected`).
+- The report window shows destination owners from an optional local ip2asn database, and clicking a program in the panel opens the report filtered to it.
 - A GNOME top-bar widget with live speeds and a summary menu, and `widget/install.sh` to start it and the collector at login.
 - On the GNOME 46 panel, a "Stop widget" button, and a quick double tap of one Alt key (not both keys together) that stops and starts the widget (X11 only).
 - "Open full report" opens a window with charts for speed, sockets, programs, destinations, listening ports and events.

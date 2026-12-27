@@ -8,6 +8,7 @@
 //! * `endpoints` — shared endpoint parsing helpers
 //! * `selector` — shared process selector parsing and matching
 //! * `events`   — explainable notable-event detection over incremental frames
+//! * `expected` — behaviour marked as expected, and the remaining alerts
 //! * `store`    — bounded local JSONL history/events, latest snapshot, heartbeat
 //! * `monitor`  — collector loop core (sole writer to the store)
 //! * `query`    — read-only query layer for agents: bounded, envelope-wrapped
@@ -22,6 +23,7 @@ pub mod deep;
 pub mod diagnose;
 pub mod endpoints;
 pub mod events;
+pub mod expected;
 pub mod graph;
 pub mod intel;
 pub mod logging;

@@ -100,6 +100,8 @@ pub struct AnomaliesData {
     pub evaluated_processes: usize,
     pub processes_below_baseline: usize,
     pub total_anomalies: usize,
+    /// Findings hidden because the user marked them as expected.
+    pub suppressed_expected: usize,
     pub anomalies: Vec<Anomaly>,
     pub truncated: bool,
     pub note: String,
@@ -809,6 +811,19 @@ pub fn anomalies_with_thresholds(
         }
     }
 
+    let rules = crate::expected::Rules::load(store);
+    let all = found.len();
+    found.retain(|_, a| {
+        let exe = loaded
+            .frames
+            .iter()
+            .rev()
+            .flat_map(|f| &f.procs)
+            .find(|p| p.pid == a.pid && p.start_time_ticks == a.start_time_ticks)
+            .and_then(|p| p.exe.as_deref());
+        !rules.matches(&a.process, exe, &a.kind)
+    });
+    let suppressed_expected = all - found.len();
     let total = found.len();
     let mut out = cap_per_process(found.into_values().collect());
     let below_baseline = seen.difference(&evaluated).count();
@@ -832,6 +847,7 @@ pub fn anomalies_with_thresholds(
         evaluated_processes: evaluated,
         processes_below_baseline: below_baseline,
         total_anomalies: total,
+        suppressed_expected,
         anomalies: out,
         truncated,
         note: "Anomalies compare the newest sample, and those up to recent_s seconds \

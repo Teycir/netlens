@@ -58,6 +58,19 @@ also when the widget is stopped (it has to hear the next double tap), and is
 ended when the screen locks. Remove it with `widget/install.sh --remove` and a
 GNOME Shell restart.
 
+Alerts run `netlens alerts`. The panel saves the keys of announced findings
+(program name, protocol, port, and for events the remote endpoint) in
+`widget-alerts.json` in the state directory, mode `0600`, keeping at most 2000.
+Notifications show program names and listening addresses on screen.
+
+`netlens expect add` writes `expected.json` (program name, executable path,
+finding kind, time) in the state directory. It is the only query-side command
+that writes, and the MCP server cannot call it. Anything running as your user
+can edit that file, so check `netlens expect list` if a finding goes missing.
+
+Destination owners come from an optional ip2asn file you place in
+`~/.local/share/netlens/`. Lookups are local.
+
 The report window (`widget/gnome/report.py`) runs an unredacted export plus the
 connection and anomaly queries. The data stays in that process's memory and is
 not written to disk. Real addresses are on screen, so take care when sharing

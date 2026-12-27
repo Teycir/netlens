@@ -90,12 +90,12 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] Separate truncation flags for remote, connecting, and listener endpoints.
 - [x] History and event trimming read the file in chunks and hold only the records they keep.
 
-## Alerts and widget (next)
+## Alerts and widget (unreleased)
 
-- [ ] Desktop alerts from the widget when a program starts listening on a port open to the network, or an event reaches `attention` severity. One alert per finding, worded as a deviation, not a verdict.
-- [ ] Mark as expected: record that a program's behaviour is normal so it stops being flagged. Writes only to NetLens state files, and can be listed and undone.
-- [ ] Destination owners: show the company or country behind an address from an optional offline database, with no network lookups.
-- [ ] Click a program in the panel to open the report filtered to it.
+- [x] Desktop alerts from the widget when a program starts listening on a port open to the network, or an event reaches `attention` severity. One alert per finding, worded as a deviation, not a verdict.
+- [x] Mark as expected: record that a program's behaviour is normal so it stops being flagged. Writes only to NetLens state files, and can be listed and undone.
+- [x] Destination owners: show the company or country behind an address from an optional offline database, with no network lookups.
+- [x] Click a program in the panel to open the report filtered to it.
 
 ## Later
 

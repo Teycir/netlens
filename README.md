@@ -192,9 +192,30 @@ To see the double tap from any window, `widget/gnome/alt_tap.py` reads X11 raw k
 
 ![NetLens report window showing totals, speed and socket graphs, sockets by state and top destinations (demo data)](docs/assets/report.png)
 
-"Open full report" opens a window with four tabs (Overview, Programs, Network, Events) covering the last 10 minutes or hour. Hover a graph to read its values, and use the refresh button for new data. It shows real addresses and writes nothing to disk. It needs `python3-gi-cairo`, `gir1.2-gtk-4.0` and `gir1.2-adw-1`.
+"Open full report" opens a window with four tabs (Overview, Programs, Network, Events) covering the last 10 minutes or hour. Hover a graph to read its values, and use the refresh button for new data. It shows real addresses. The only thing it writes is your list of expected behaviour. It needs `python3-gi-cairo`, `gir1.2-gtk-4.0` and `gir1.2-adw-1`.
 
-The widget's only actions on the system are the "Start monitoring" button and opening the report window.
+#### Alerts
+
+The panel raises a desktop notification when a program starts listening on a port open to the network, or an event reaches `attention` severity. Each finding is announced once, and whatever is already listening when alerts first run is recorded without a notification. UDP sockets on temporary ports (32768 and up) are not alerted on. A stopped or screen-locked widget raises nothing until it resumes.
+
+#### Mark as expected
+
+Use the button on a notification, on an open listening port or on an anomaly, or the CLI. Marked findings leave `anomalies` and alerts, are counted (`suppressed_expected`), and stay in history and events. A mark applies to the program name **and** its executable, so a same-named binary elsewhere is still flagged. It does not tell scripts apart when they share an interpreter such as `python3`. Undo it on the report's Events tab or with `expect remove`.
+
+```bash
+netlens expect add kdeconnectd --kind new_listener
+netlens expect list
+netlens expect remove kdeconnectd
+netlens alerts
+```
+
+#### Destination owners
+
+The report can show who owns a public address, from a database you download yourself. NetLens never looks addresses up over the network. Get `ip2asn-combined.tsv.gz` from [iptoasn.com](https://iptoasn.com/) and put it in `~/.local/share/netlens/`.
+
+Click a program in the panel to open the report filtered to it.
+
+The widget's actions on the system are the "Start monitoring" button, opening the report window, and saving marks and announced alerts in the NetLens state directory.
 
 ### Debug logging
 
@@ -214,6 +235,8 @@ See [`docs/logging.md`](docs/logging.md) for levels, fields, and privacy notes.
 
 | Command | Writes? | Notes |
 |---|---|---|
+| `expect` | `add` and `remove` | Mark behaviour as expected, list, undo |
+| `alerts` | no | Network-open listeners and `attention` events not marked as expected |
 | `status` | no | Monitoring state, totals, interface rates, attribution quality |
 | `processes` | no | Ranked by `activity` score, `traffic` (alias), `connections`, `pid`, or `name` |
 | `connections` | no | `--process`, `--state`, `--protocol` filters; `--limit` |

@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""NetLens report window: the collector's stored history as charts. Read-only."""
+"""NetLens report window: the collector's stored history as charts.
+
+The only thing it changes is the list of behaviour marked as expected.
+"""
 import json, math, os, subprocess, sys, threading, time
 from collections import Counter
 
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+
+import owners
 
 BIN = os.path.expanduser("~/.local/bin/netlens")
 DOWN, UP = (.36, .86, .80), (.69, .58, .98)
@@ -32,7 +37,32 @@ def load(minutes):
     data = query("export", "--since", since, "--yes", "--format", "json")
     data["connections"] = query("connections", "--limit", "2000", "--json")["data"]["connections"]
     data["anomalies"] = query("anomalies", "--since", since, "--json")["data"]["anomalies"]
+    data["expected"] = query("expect", "list", "--json")
+    try:
+        data["owners"] = owners.lookup([owners.host_of(c["remote"])
+                                        for c in data["connections"] if c["remote"]])
+    except (OSError, EOFError) as error:
+        print(f"Owner database unreadable: {error}", file=sys.stderr)
+        data["owners"] = {}
     return data
+
+
+def only(data, program):
+    """The same data, narrowed to one program. Interface speeds stay whole."""
+    frames = [{**f, "procs": [p for p in f["procs"] if p["name"] == program]} for f in data["frames"]]
+    for frame in frames:
+        frame["sockets_total"] = sum(p["sockets"] for p in frame["procs"])
+    return {**data, "frames": frames,
+            "connections": [c for c in data["connections"] if c["process"] == program],
+            "events": [e for e in data["events"] if e.get("process") == program],
+            "anomalies": [a for a in data["anomalies"] if a["process"] == program]}
+
+
+def expect_button(change, *args):
+    button = Gtk.Button(label="Mark as expected", valign=Gtk.Align.CENTER,
+                        tooltip_text="Stop flagging this. It can be undone on the Events tab.")
+    button.connect("clicked", lambda *_: change("add", *args))
+    return button
 
 
 def area(height, draw, tip=None):
@@ -116,7 +146,7 @@ def bars(rows, color):
             cr.set_source_rgb(*color)
             cr.rectangle(0, 4, max(w * share, 3), 6)
             cr.fill()
-        grid.attach(Gtk.Label(label=name, xalign=0, width_chars=18, max_width_chars=24, ellipsize=3), 0, i, 1, 1)
+        grid.attach(Gtk.Label(label=name, xalign=0, width_chars=18, max_width_chars=40, ellipsize=3, tooltip_text=name), 0, i, 1, 1)
         grid.attach(area(14, draw), 1, i, 1, 1)
         grid.attach(Gtk.Label(label=str(value), xalign=1), 2, i, 1, 1)
     return grid if rows else Gtk.Label(label="Nothing recorded")
@@ -178,8 +208,13 @@ def group(title, rows, empty):
     return box
 
 
-def pages(data):
+def pages(data, change):
     frames = data["frames"]
+    known = data["owners"]
+    exes = {p["pid"]: p.get("exe", "") for f in frames for p in f["procs"]}
+
+    def named(host):
+        return f"{host}  {known[host]}" if host in known else host
     physical = {n for f in frames[-1:] for i in f["ifaces"] for n in [i["name"]]
                 if os.path.exists(f"/sys/class/net/{n}/device")}
     down, up, total_down, total_up, last = [], [], 0, 0, None
@@ -224,7 +259,7 @@ def pages(data):
     hosts = Counter(c["remote"].rsplit(":", 1)[0] for c in conns if c["remote"])
     pair = Gtk.Box(spacing=14, homogeneous=True)
     pair.append(card("Sockets by state", donut(states)))
-    pair.append(card("Top destinations now", bars(hosts.most_common(8), UP)))
+    pair.append(card("Top destinations now", bars([(named(owners.host_of(h)), n) for h, n in hosts.most_common(8)], UP)))
     yield "Overview", "view-grid-symbolic", column(
         tiles, card("Speed (download teal, upload violet, amber lines are notices)", speed),
         card("Sockets over time", chart([("Sockets", BLUE, sockets)], lambda v: f"{v:.0f}", 130)), pair)
@@ -242,8 +277,21 @@ def pages(data):
         private = c["local"].startswith(("127.", "[::1]"))
         ports.append(row(c["process"] or "Unknown program", f"{c['protocol']}  {c['local']}",
                          ("This computer only", "success") if private else ("Open to the network", "warning")))
+        marked_already = any(r["program"] == c["process"] and r["kind"] in (None, "new_listener")
+                             and (r["exe"] or "") == exes.get(c["pid"], "") for r in data["expected"])
+        if marked_already:
+            ports[-1].add_suffix(Gtk.Label(label="Expected", css_classes=["dim-label"]))
+        elif c["process"] and not private:
+            ports[-1].add_suffix(expect_button(change, c["process"], "--kind", "new_listener",
+                                               "--exe", exes.get(c["pid"], "")))
+    def named_remote(c):
+        if not c["remote"]:
+            return "no remote"
+        owner = known.get(owners.host_of(c["remote"]))
+        return f"{c['remote']}  {owner}" if owner else c["remote"]
+
     every = [row(c["process"] or "Unknown program",
-                 f"{c['protocol']}  {c['local']} → {c['remote'] or 'no remote'}", (c["state"], "dim-label"))
+                 f"{c['protocol']}  {c['local']} → {named_remote(c)}", (c["state"], "dim-label"))
              for c in conns]
     search = Gtk.SearchEntry(placeholder_text="Filter by program, address or state")
 
@@ -262,21 +310,38 @@ def pages(data):
         for e in item.get("evidence", []):
             widget.add_row(row(str(e["value"]), e["label"]))
         return widget
+    anomalies = []
+    for a in data["anomalies"]:
+        anomalies.append(detail(a))
+        anomalies[-1].add_suffix(expect_button(change, a["process"], "--kind", a["kind"],
+                                               "--exe", exes.get(a["pid"], "")))
+    marked = []
+    for rule in data["expected"]:
+        marked.append(row(rule["program"], f"{rule['kind'] or 'everything'}  {rule['exe'] or ''}"))
+        undo = Gtk.Button(label="Undo", valign=Gtk.Align.CENTER)
+        kind = ["--kind", rule["kind"]] if rule["kind"] else []
+        undo.connect("clicked", lambda _b, p=rule["program"], k=kind: change("remove", p, *k))
+        marked[-1].add_suffix(undo)
     yield "Events", "dialog-warning-symbolic", column(
-        group("Anomalies", [detail(a) for a in data["anomalies"]], "No anomalies"),
+        group("Anomalies", anomalies, "No anomalies"),
+        group("Marked as expected", marked, "Nothing is marked as expected"),
         group("Events, newest first",
               [detail(e, time.strftime("%H:%M:%S", time.localtime(e["ts_ms"] / 1000)))
                for e in sorted(data["events"], key=lambda e: -e["ts_ms"])], "No events"))
 
 
 class Window(Adw.ApplicationWindow):
-    def __init__(self, app):
+    def __init__(self, app, program=None):
         super().__init__(application=app, title="NetLens report", default_width=1040, default_height=780)
+        self.program = program
         self.stack = Adw.ViewStack()
         header = Adw.HeaderBar(title_widget=Adw.ViewSwitcher(stack=self.stack, policy=1))
         self.range = Gtk.DropDown.new_from_strings(["Last 10 minutes", "Last hour"])
         self.range.connect("notify::selected", lambda *_: self.reload())
         header.pack_start(self.range)
+        self.all = Gtk.Button(label="Show all programs")
+        self.all.connect("clicked", lambda *_: self.show_program(None))
+        header.pack_start(self.all)
         refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh")
         refresh.connect("clicked", lambda *_: self.reload())
         header.pack_end(refresh)
@@ -284,7 +349,28 @@ class Window(Adw.ApplicationWindow):
         view.add_top_bar(header)
         self.set_content(view)
         self.latest = 0
+        self.show_program(program)
+
+    def show_program(self, program):
+        self.program = program
+        self.set_title(f"NetLens report: {program}" if program else "NetLens report")
+        self.all.set_visible(bool(program))
         self.reload()
+
+    def change(self, action, program, *options):
+        try:
+            subprocess.run([BIN, "--log-level", "off", "expect", action, *options, "--", program],
+                           check=True, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as error:
+            detail = getattr(error, "stderr", None)
+            self.failed(detail, error)
+        self.reload()
+
+    def failed(self, detail, error):
+        message = detail.decode(errors="replace") if detail else str(error)
+        dialog = Adw.MessageDialog(transient_for=self, heading="NetLens could not save that", body=message)
+        dialog.add_response("ok", "OK")
+        dialog.present()
 
     def reload(self):
         self.latest += 1
@@ -307,25 +393,37 @@ class Window(Adw.ApplicationWindow):
         if isinstance(result, Exception):
             self.stack.add_titled(Adw.StatusPage(title="Can’t read NetLens", description=esc(str(result))), "error", "Error")
             return
-        for name, icon, page in pages(result):
+        if self.program:
+            result = only(result, self.program)
+        for name, icon, page in pages(result, self.change):
             self.stack.add_titled_with_icon(page, name, name, icon)
         if current and self.stack.get_child_by_name(current):
             self.stack.set_visible_child_name(current)
 
 
-def activate(app):
-    if app.props.active_window:
-        app.props.active_window.reload()
-        app.props.active_window.present()
-        return
+def setup(_app):
     Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
     css = Gtk.CssProvider()
     css.load_from_data(b".pad { padding: 16px; }")
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, 600)
-    Window(app).present()
+
+
+def command_line(app, line):
+    """One window per session: a later launch changes what it shows."""
+    args = line.get_arguments()[1:]
+    program = next((a.split("=", 1)[1] for a in args if a.startswith("--program=")), None)
+    window = app.props.active_window
+    if window:
+        window.show_program(program)
+    else:
+        window = Window(app, program)
+    window.present()
+    return 0
 
 
 if __name__ == "__main__":
-    application = Adw.Application(application_id="io.github.teycir.NetLensReport")
-    application.connect("activate", activate)
+    application = Adw.Application(application_id="io.github.teycir.NetLensReport",
+                                  flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+    application.connect("startup", setup)
+    application.connect("command-line", command_line)
     sys.exit(application.run(sys.argv))

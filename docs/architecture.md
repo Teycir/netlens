@@ -19,6 +19,7 @@ src/
                        monitor info
   monitor.rs           MonitorCore: one tick = collect -> detector -> append frame/events -> trim ->
                        heartbeat
+  expected.rs          marks for expected behaviour (writes expected.json) and alerts
   query.rs             read-only query layer facade: status/processes/connections/events data,
                        export; re-exports redaction
   query/redaction.rs   best-effort endpoint/URL/frame/event redaction

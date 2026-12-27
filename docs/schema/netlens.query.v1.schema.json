@@ -755,6 +755,7 @@
         "evaluated_processes": { "type": "integer" },
         "processes_below_baseline": { "type": "integer" },
         "total_anomalies": { "type": "integer" },
+        "suppressed_expected": { "type": "integer" },
         "anomalies": {
           "type": "array",
           "items": { "$ref": "#/$defs/anomaly" }

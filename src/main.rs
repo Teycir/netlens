@@ -21,6 +21,30 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Subcommand)]
+enum ExpectAction {
+    /// Add a rule; without --exe, covers the executables seen in the last hour
+    Add {
+        program: String,
+        #[arg(long)]
+        exe: Option<String>,
+        /// Only this finding kind, e.g. new_listener (default: every kind)
+        #[arg(long)]
+        kind: Option<String>,
+    },
+    /// Show the rules
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Undo: remove the rules for a program
+    Remove {
+        program: String,
+        #[arg(long)]
+        kind: Option<String>,
+    },
+}
+
 #[derive(Parser)]
 #[command(
     name = "netlens",
@@ -99,6 +123,16 @@ enum Cmd {
         min_samples: u32,
         #[arg(long)]
         limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark a program's behaviour as expected, so it stops being flagged
+    Expect {
+        #[command(subcommand)]
+        action: ExpectAction,
+    },
+    /// Network-open listeners and attention events not marked as expected
+    Alerts {
         #[arg(long)]
         json: bool,
     },
@@ -474,6 +508,12 @@ fn human_anomalies(d: &intel::AnomaliesData) {
         d.processes_below_baseline,
         d.total_anomalies
     );
+    if d.suppressed_expected > 0 {
+        println!(
+            "{} finding(s) hidden as expected (netlens expect list)",
+            d.suppressed_expected
+        );
+    }
     println!(
         "Thresholds: churn_min={} burst_min_sockets={} burst_factor={} burst_min_above_max={} recent_s={} udp_hold_s={}",
         d.thresholds.churn_min_destinations,
@@ -871,6 +911,8 @@ fn command_name(cmd: &Cmd) -> &'static str {
         Cmd::Events { .. } => "events",
         Cmd::Baselines { .. } => "baselines",
         Cmd::Anomalies { .. } => "anomalies",
+        Cmd::Expect { .. } => "expect",
+        Cmd::Alerts { .. } => "alerts",
         Cmd::Investigate { .. } => "investigate",
         Cmd::Compare { .. } => "compare",
         Cmd::Timeline { .. } => "timeline",
@@ -1326,6 +1368,62 @@ fn run() -> Result<(), String> {
                     print_json(&query::envelope("diagnose", q, &loaded, &d));
                 } else {
                     human_diagnosis(&d);
+                }
+            }
+            Cmd::Expect { action } => {
+                use netlens::expected;
+                let store = Store::new();
+                let failed = |e: std::io::Error| e.to_string();
+                match action {
+                    ExpectAction::Add { program, exe, kind } => {
+                        let added = expected::add(
+                            &store,
+                            &program,
+                            exe.as_deref(),
+                            kind.as_deref(),
+                            now_ms(),
+                        )
+                        .map_err(failed)?;
+                        println!("Added {} rule(s) for {program}", added.len());
+                    }
+                    ExpectAction::List { json } => {
+                        let rules = expected::Rules::try_load(&store).map_err(failed)?.0;
+                        if json {
+                            print_json(&rules);
+                        } else if rules.is_empty() {
+                            println!("Nothing is marked as expected");
+                        } else {
+                            for r in rules {
+                                println!(
+                                    "{}  kind={}  exe={}  added {}",
+                                    r.program,
+                                    r.kind.as_deref().unwrap_or("all"),
+                                    r.exe.as_deref().unwrap_or("unreadable"),
+                                    r.added_at
+                                );
+                            }
+                        }
+                    }
+                    ExpectAction::Remove { program, kind } => {
+                        let n =
+                            expected::remove(&store, &program, kind.as_deref()).map_err(failed)?;
+                        println!("Removed {n} rule(s) for {program}");
+                    }
+                }
+            }
+            Cmd::Alerts { json } => {
+                let data = netlens::expected::alerts(&Store::new(), now_ms());
+                if json {
+                    print_json(&data);
+                } else {
+                    for a in &data.alerts {
+                        println!("{}: {}", a.title, a.body);
+                    }
+                    println!(
+                        "{} alert(s), {} marked as expected",
+                        data.alerts.len(),
+                        data.suppressed_expected
+                    );
                 }
             }
             Cmd::Mcp => {

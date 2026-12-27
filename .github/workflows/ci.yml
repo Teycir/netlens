@@ -31,6 +31,7 @@ jobs:
           python3 -B -m unittest discover -s widget/tests -v
           bash -n widget/install.sh
           node --check --input-type=module < widget/gnome/extension.js
+          node --check --input-type=module < widget/gnome/alerts.js
 
       - name: Release build
         run: cargo build --release

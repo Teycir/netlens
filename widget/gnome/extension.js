@@ -6,6 +6,7 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import {Alerts} from './alerts.js';
 
 Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async');
 
@@ -31,7 +32,7 @@ const rate = v => v < 1000 * 1024
     ? `${(v / 1024).toFixed(v < 100 * 1024 ? 1 : 0)} KiB/s`
     : `${(v / 1048576).toFixed(1)} MiB/s`;
 
-async function query(...args) {
+async function run(...args) {
     const proc = Gio.Subprocess.new([BIN, '--log-level', 'off', ...args, '--json'],
         Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
     // A hung netlens must not pile up processes.
@@ -44,12 +45,14 @@ async function query(...args) {
         const [out] = await proc.communicate_utf8_async(null, null);
         if (!proc.get_successful())
             throw new Error(`netlens ${args[0]} failed`);
-        return JSON.parse(out).data;
+        return JSON.parse(out);
     } finally {
         if (timer)
             GLib.source_remove(timer);
     }
 }
+
+const query = async (...args) => (await run(...args)).data;
 
 // Received and sent bytes on physical interfaces only.
 function interfaceBytes() {
@@ -71,6 +74,11 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
         super._init(0.5, 'NetLens');
         this._path = path;
         this._timers = [];
+        this._alerts = new Alerts({
+            openReport: program => this._openReport(program),
+            expect: alert => this._spawn([BIN, '--log-level', 'off', 'expect', 'add',
+                '--kind', alert.kind, '--exe', alert.exe, '--', alert.program]),
+        });
         this._panelDown = label('–', 'netlens-panel-rate');
         this._panelUp = label('–', 'netlens-panel-rate');
         this.add_child(box('netlens-panel', [
@@ -85,6 +93,10 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
             this._pause();
         });
         this._resume();
+    }
+
+    clearAlerts() {
+        this._alerts.destroy();
     }
 
     _resume() {
@@ -165,8 +177,17 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
             const bar = new St.Widget({style_class: 'netlens-bar', x_align: Clutter.ActorAlign.START});
             const track = box('netlens-track', [bar], {y_align: Clutter.ActorAlign.CENTER});
             const count = label(' ', 'netlens-count');
-            programs.add_child(box('netlens-row', [name, track, count]));
-            return {name, bar, track, count};
+            const button = new St.Button({style_class: 'netlens-program', x_expand: true,
+                can_focus: true, child: box('netlens-row', [name, track, count])});
+            const row = {name, bar, track, count, button, program: null};
+            button.connect('clicked', () => {
+                if (row.program) {
+                    this._openReport(row.program);
+                    this.menu.close();
+                }
+            });
+            programs.add_child(button);
+            return row;
         });
         card.add_child(programs);
 
@@ -209,9 +230,10 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
     }
 
     // A window that cannot start would otherwise fail without a word.
-    async _openReport() {
+    async _openReport(program = null) {
+        const filter = program ? [`--program=${program}`] : ['--all'];
         try {
-            const proc = Gio.Subprocess.new(['python3', `${this._path}/report.py`],
+            const proc = Gio.Subprocess.new(['python3', `${this._path}/report.py`, ...filter],
                 Gio.SubprocessFlags.STDERR_PIPE);
             const [, errors] = await proc.communicate_utf8_async(null, null);
             if (proc.get_if_exited() && proc.get_exit_status() !== 0) {
@@ -268,13 +290,18 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
             return;
         this._refreshing = true;
         try {
-            const [status, procs, notices] = await Promise.all([
+            const [status, procs, notices, alerts] = await Promise.all([
                 query('status'),
                 query('processes', '--limit', '500'),
                 query('events', '--min-severity', 'notice', '--limit', '3'),
+                // An older netlens has no `alerts`; the panel still works without it.
+                run('alerts').catch(() => null),
             ]);
             if (!this._gone)
                 this._show(status, procs.processes, notices);
+            // With the collector off, the findings are stale.
+            if (!this._gone && alerts && status.monitor.running)
+                this._alerts.handle(alerts.alerts);
         } catch (e) {
             if (!this._gone) {
                 this._state.text = "Can't read NetLens";
@@ -304,8 +331,11 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
                 byName.set(p.name, (byName.get(p.name) ?? 0) + p.latest_established);
         }
         const top = [...byName].sort((a, b) => b[1] - a[1]);
-        this._programs.forEach(({name, bar, track, count}, i) => {
+        this._programs.forEach((row, i) => {
+            const {name, bar, track, count, button} = row;
             const [program, open] = top[i] ?? ['–', 0];
+            row.program = open ? program : null;
+            button.reactive = open > 0;
             name.text = program.slice(0, 18);
             count.text = open ? `${open}` : ' ';
             bar.visible = open > 0;
@@ -369,6 +399,9 @@ export default class NetLensExtension extends Extension {
         this._cancel?.cancel();
         this._tap?.force_exit();
         this._tap = null;
+        // Here rather than on the actor's destroy, which also runs while the
+        // shell itself is shutting down and the message tray is half gone.
+        this._indicator?.clearAlerts();
         this._indicator?.destroy();
         this._indicator = null;
     }
