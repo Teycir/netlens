@@ -23,7 +23,7 @@ _Scan the QR code or copy the wallet address above._
 ![Language](https://img.shields.io/badge/language-Rust-orange?style=for-the-badge)
 ![Platform](https://img.shields.io/badge/platform-Linux-blue?style=for-the-badge)
 ![Mode](https://img.shields.io/badge/mode-read--only-brightgreen?style=for-the-badge)
-![Interface](https://img.shields.io/badge/interface-TUI%20%2B%20CLI-purple?style=for-the-badge)
+![Interface](https://img.shields.io/badge/interface-TUI%20%C2%B7%20GUI%20%C2%B7%20CLI%20%C2%B7%20MCP-purple?style=for-the-badge)
 
 # NetLens
 
@@ -33,7 +33,17 @@ No packet capture. No payloads. No configuration changes. Just clear answers abo
 
 <br>
 
-[Demo](#️-terminal-preview) · [Quick Start](#-quick-start) · [Commands](#-commands) · [Agent Interface](#-agent-interface) · [Privacy](#-privacy-and-safety) · [Report Bug](https://github.com/Teycir/netlens/issues)
+```bash
+# Prebuilt binary — no Rust needed
+curl -fsSL https://raw.githubusercontent.com/Teycir/netlens/main/install.sh | sh
+
+# Or from crates.io (needs Rust 1.89+)
+cargo install netlens
+```
+
+<br>
+
+[Demo](#️-terminal-preview) · [Install](#install) · [Quick Start](#-quick-start) · [Commands](#-commands) · [Agent Interface](#-agent-interface) · [Privacy](#-privacy-and-safety) · [Report Bug](https://github.com/Teycir/netlens/issues)
 
 </div>
 
