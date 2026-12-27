@@ -1,10 +1,13 @@
 //! Validate real CLI output against the published JSON Schemas in docs/schema.
 //! The validator implements only the keywords those schemas use.
 
+mod common;
+
+use common::Monitor;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -155,22 +158,22 @@ fn run(state: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 
-fn spawn_monitor(state: &Path) -> Child {
-    Command::new(bin())
-        .args([
-            "monitor",
-            "--interval-ms",
-            "250",
-            "--retention-s",
-            "60",
-            "--max-bytes",
-            "1048576",
-        ])
-        .env("NETLENS_STATE_DIR", state)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn monitor")
+fn spawn_monitor(state: &Path) -> Monitor {
+    Monitor::spawn(
+        Command::new(bin())
+            .args([
+                "monitor",
+                "--interval-ms",
+                "250",
+                "--retention-s",
+                "60",
+                "--max-bytes",
+                "1048576",
+            ])
+            .env("NETLENS_STATE_DIR", state)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
 }
 
 #[test]

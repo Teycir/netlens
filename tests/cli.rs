@@ -2,6 +2,9 @@
 //! read-only queries over a live `/proc` snapshot and exercises the collector
 //! loop through `monitor`.
 
+mod common;
+
+use common::Monitor;
 use netlens::model::{Event, EvidenceItem, Frame, ProcFrame, Severity, iso_utc_from_ms, now_ms};
 use netlens::store::Store;
 use serde_json::{Value, json};
@@ -9,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -58,25 +61,30 @@ fn json_of(stdout: &str) -> Value {
     serde_json::from_str(stdout).unwrap_or_else(|e| panic!("not JSON ({e}): {stdout}"))
 }
 
-fn spawn_monitor_cfg(state: &Path, interval_ms: &str, retention_s: &str, max_bytes: &str) -> Child {
-    Command::new(bin())
-        .args([
-            "monitor",
-            "--interval-ms",
-            interval_ms,
-            "--retention-s",
-            retention_s,
-            "--max-bytes",
-            max_bytes,
-        ])
-        .env("NETLENS_STATE_DIR", state)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn monitor")
+fn spawn_monitor_cfg(
+    state: &Path,
+    interval_ms: &str,
+    retention_s: &str,
+    max_bytes: &str,
+) -> Monitor {
+    Monitor::spawn(
+        Command::new(bin())
+            .args([
+                "monitor",
+                "--interval-ms",
+                interval_ms,
+                "--retention-s",
+                retention_s,
+                "--max-bytes",
+                max_bytes,
+            ])
+            .env("NETLENS_STATE_DIR", state)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
 }
 
-fn spawn_monitor(state: &Path, interval_ms: &str) -> Child {
+fn spawn_monitor(state: &Path, interval_ms: &str) -> Monitor {
     spawn_monitor_cfg(state, interval_ms, "60", "1048576")
 }
 
