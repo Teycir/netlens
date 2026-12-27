@@ -407,3 +407,14 @@ bundle is the top-level object.
   `trace`-shaped object when `--process` is given, else null), `limitations[]`,
   `suggested_checks[]`.
 - Without `--process`, findings are built from window anomalies and events.
+
+## `alerts`
+
+Listeners open to the network and `attention` events not marked as expected.
+Not an envelope: the top-level object is `{"alerts": [...], "suppressed_expected": N}`.
+
+- Each alert: `key` (stable dedup key), `kind` (`new_listener`, …), `program`,
+  `exe`, `title`, `body`.
+- `expect add|remove` writes the expected-behaviour rules that suppress alerts
+  and anomaly findings; `expect list` prints them. These are the only commands
+  that change state outside `monitor`/`tui`.

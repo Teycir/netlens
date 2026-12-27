@@ -100,7 +100,7 @@ Most network tools fall into two camps: packet analyzers (tcpdump, Wireshark) th
 - **It answers questions, not just shows traffic.** `netlens diagnose` returns observations, candidate explanations, limitations, and suggested checks — and explicitly refuses to claim a confirmed cause it can't prove. `investigate`, `explain`, `compare`, `timeline`, and `report` turn raw sockets into an incident narrative with evidence attached.
 - **It learns what's normal.** Baselines track each process's known destinations, ports, active hours, and socket peaks. Deviations — a new destination, a new listener, a connection burst — become events with evidence, so attention goes to change instead of noise.
 - **It is honest about uncertainty.** Sockets shared between processes are marked `ambiguous` with bounded owner candidates, never silently attributed. PID reuse is handled with start-time identity. Missing history and read errors are surfaced as caveats, not hidden.
-- **It is built for agents as a first-class citizen.** Every command returns one JSON envelope with a stable `schema_version` and published JSON Schemas, exit codes an agent can branch on, and a full MCP server (`netlens mcp`) exposing every read-only feature over stdio. An AI assistant can ask "what is chrome talking to?" and get a structured, self-describing answer.
+- **It is built for agents as a first-class citizen.** Every query returns one JSON envelope with a stable `schema_version` and published JSON Schemas, exit codes an agent can branch on, and a full MCP server (`netlens mcp`) exposing the read-only queries over stdio. An AI assistant can ask "what is chrome talking to?" and get a structured, self-describing answer.
 - **It enriches without phoning home.** Owner names come from a database *you* download; provider labels (AWS/GCP/Cloudflare/Tor) come from cached public prefix lists; the optional online lookup is off by default, weekly-cached, and touches nothing but the address being looked up. There are no accounts, no telemetry, no API keys.
 - **It is safe to leave running.** Pure `/proc` reads — no packet capture, no payloads, no firewall or interface changes, owner-only state files with strict size caps, and a single-writer lock. Queries never mutate state.
 
@@ -118,7 +118,7 @@ Most network tools fall into two camps: packet analyzers (tcpdump, Wireshark) th
 - 🕸️ **Deep attribution and graph** — optional parent PID, UID/user, executable path and fingerprint, network namespace, and container ID. `network-graph` maps relationships including `container` nodes; `process-history` lists first/last seen, destinations, listener counts, and identity changes.
 - 🩺 **Evidence-oriented diagnostics** — `diagnose` returns observations, candidate explanations, limitations, and suggested checks. It never claims a confirmed cause.
 - 🤖 **Agent-friendly JSON** — one envelope on every query, stable `schema_version`, and published JSON Schemas.
-- 🔌 **MCP server** — `netlens mcp` exposes every read-only feature as an MCP tool over stdio for AI agents.
+- 🔌 **MCP server** — `netlens mcp` exposes the read-only queries as MCP tools over stdio for AI agents.
 - 🖥️ **GNOME widget** — live speeds in the top bar, a graphical report window, and a quick double tap of one Alt key to stop or start it.
 - 🔒 **Privacy first** — no packet payloads, no packet capture, no firewall/routing/interface changes.
 - 💾 **Safe persistence** — single-writer lock, owner-only files, atomic writes, crash recovery, strict byte caps.
@@ -298,7 +298,7 @@ See [`docs/logging.md`](docs/logging.md) for levels, fields, and privacy notes.
 | `network-graph` | no | Graph of process, parent, user, executable, namespace, endpoint, and port relationships |
 | `process-history` | no | Per-process first/last seen, destinations, listener counts, deep fields, identity changes |
 | `export` | only when `--out` is given | JSON or JSONL bundle; bounded frames and events; `--redact` or `--yes` |
-| `mcp` | no | MCP server over stdio; exposes all read-only queries as tools |
+| `mcp` | no | MCP server over stdio; exposes the read-only query commands as tools |
 | `diagnose` | no | `--topic connectivity|slow|bandwidth`; `--process <name|pid|pid@start_time_ticks>` |
 | `monitor` | yes | Collector loop; trims history and events by retention and byte cap |
 | `tui` | yes | ratatui interface; pause freezes the view while the heartbeat continues |
@@ -424,6 +424,7 @@ snapshot when the collector has no fresh one.
 | `store` | Bounded JSONL store, atomic writes, heartbeat, trim logic, crash recovery |
 | `monitor` | Collector loop; sole writer to the store |
 | `query` | Read-only query layer and redaction |
+| `expected` | Expected-behaviour marks (`expected.json`) and the `alerts`/`expect` commands |
 | `diagnose` | Evidence-based observations, candidate explanations, limitations |
 | `intel` | Baselines, anomalies, `investigate`, `compare`, `explain`, `timeline` |
 | `graph` | `network-graph`, `process-history`, `trace` |
@@ -460,13 +461,13 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.11.0 (see the [changelog](CHANGELOG.md))  
-**Tests:** 185 passing (159 unit, 22 CLI integration, 4 schema conformance)  
+**Version:** v0.13.0 (see the [changelog](CHANGELOG.md))  
+**Tests:** 212 passing (191 Rust — 162 unit, 22 CLI integration, 3 expected-behaviour, 4 schema conformance — plus 21 widget)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
 Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, timeline reconstruction, MCP protocol/tool handling, log formatting/filtering, non-UTF-8 process names, processes whose main thread has exited, damaged history bytes, malformed and oversized MCP input, and UDP clients and server shutdown.
 
-Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.11.0 as a release candidate for local use and testing.
+Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.13.0 as a release candidate for local use and testing.
 
 ---
 
@@ -484,7 +485,7 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 
 ## 📜 Changelog
 
-The latest release, v0.11.0 (2026-12-27), adds the GNOME top-bar widget and report window, desktop alerts, marks for expected behaviour and offline destination owners. It also stops unusual input from hiding processes or stopping the MCP server, reduces noisy anomaly findings and raises the default history cap to 16 MiB.
+The latest release, v0.13.0 (2026-12-27), adds one-command install via `install.sh`, prebuilt release binaries, and crates.io publishing. v0.12.0 made the report window interactive: destinations link to bgp.he.net, provider prefix lists label AWS/GCP/Cloudflare/Tor destinations, an opt-in toggle enriches addresses online, anomaly rows can be explained in a dialog, and the report auto-refreshes. v0.11.0 added the GNOME top-bar widget and report window, desktop alerts, marks for expected behaviour and offline destination owners.
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full history.
 

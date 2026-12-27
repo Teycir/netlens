@@ -57,7 +57,7 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] `timeline`: bounded reconstruction of what stored history observed for a process selector or a whole window — first/last observations, new destinations, listener increases, and deep-attribution identity changes, each with evidence, confidence, and limitations.
 - [x] MCP tool `netlens_timeline` and `netlens.timeline`-style query schema coverage.
 
-## Detection gaps (unreleased)
+## Detection gaps (v0.11.0)
 
 - [x] `anomalies` judges every sample in a recent window, so a deviation does not vanish when the next sample arrives.
 - [x] A temporary-port UDP socket held open is reported as a new listener.
@@ -90,12 +90,24 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] Separate truncation flags for remote, connecting, and listener endpoints.
 - [x] History and event trimming read the file in chunks and hold only the records they keep.
 
-## Alerts and widget (unreleased)
+## Alerts and widget (v0.11.0)
 
 - [x] Desktop alerts from the widget when a program starts listening on a port open to the network, or an event reaches `attention` severity. One alert per finding, worded as a deviation, not a verdict.
 - [x] Mark as expected: record that a program's behaviour is normal so it stops being flagged. Writes only to NetLens state files, and can be listed and undone.
 - [x] Destination owners: show the company or country behind an address from an optional offline database, with no network lookups.
 - [x] Click a program in the panel to open the report filtered to it.
+
+## Report interactivity (v0.12.0)
+
+- [x] Destinations link to bgp.he.net (address, AS, prefix); provider prefix lists label AWS/GCP/DigitalOcean/Cloudflare destinations and Tor exits offline.
+- [x] Opt-in online enrichment via ipctl.io (ASN, prefix, geo, PTR, RPKI), cached weekly; RPKI-invalid shown in amber.
+- [x] Internal navigation: program cards filter, tiles and socket-state legend jump to tabs, top-destination counts filter the Network tab, listening ports link to IANA.
+- [x] Anomaly rows offer `netlens explain` in a dialog; header toggle auto-refreshes every 30 s.
+
+## Install and distribution (v0.13.0)
+
+- [x] `install.sh` one-command install (prebuilt binary, sha256-verified, cargo fallback, `--widget`).
+- [x] Tag-push release workflow attaching `x86_64-unknown-linux-gnu` tarballs; published to crates.io.
 
 ## Later
 

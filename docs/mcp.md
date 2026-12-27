@@ -1,7 +1,7 @@
 # MCP server
 
 `netlens mcp` runs a Model Context Protocol server over standard input and
-output. AI agents can call every read-only NetLens feature without parsing
+output. AI agents can call the read-only NetLens queries without parsing
 shell output. Each response is the same JSON envelope used by `--json`, so
 caveats, attribution confidence, evidence, and limits stay visible to the agent.
 
