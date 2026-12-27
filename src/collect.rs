@@ -623,6 +623,21 @@ fn parse_port_range(text: &str) -> Option<RangeInclusive<u16>> {
     Some(parts.next()?.ok()?..=parts.next()?.ok()?)
 }
 
+/// The range in `ip_local_port_range`, or the default, with the reason logged.
+fn port_range_or_default(read: std::io::Result<String>) -> RangeInclusive<u16> {
+    read.map_err(|e| e.to_string())
+        .and_then(|s| parse_port_range(&s).ok_or_else(|| format!("unrecognised value {s:?}")))
+        .unwrap_or_else(|error| {
+            crate::log_event!(
+                crate::logging::Level::Warn,
+                "collect",
+                "temporary port range unavailable, using the default",
+                "error" => error
+            );
+            DEFAULT_EPHEMERAL_PORTS
+        })
+}
+
 /// What classifying one sample needs from the host and from earlier samples.
 /// A long-running collector keeps one; a one-shot query starts empty.
 pub struct Sampler {
@@ -644,12 +659,9 @@ impl Default for Sampler {
 impl Sampler {
     /// Sampler using this host's temporary port range.
     pub fn new() -> Self {
-        let ephemeral = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
-            .ok()
-            .and_then(|s| parse_port_range(&s))
-            .unwrap_or(DEFAULT_EPHEMERAL_PORTS);
+        let range = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range");
         Self {
-            ephemeral,
+            ephemeral: port_range_or_default(range),
             ..Self::default()
         }
     }
@@ -1654,6 +1666,15 @@ mod tests {
     fn parses_the_temporary_port_range() {
         assert_eq!(parse_port_range("32768\t60999\n"), Some(32768..=60999));
         assert_eq!(parse_port_range("garbage"), None);
+        assert_eq!(port_range_or_default(Ok("1024 2048".into())), 1024..=2048);
+        assert_eq!(
+            port_range_or_default(Ok("garbage".into())),
+            DEFAULT_EPHEMERAL_PORTS
+        );
+        assert_eq!(
+            port_range_or_default(Err(std::io::ErrorKind::PermissionDenied.into())),
+            DEFAULT_EPHEMERAL_PORTS
+        );
     }
 
     #[test]
