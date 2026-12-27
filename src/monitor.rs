@@ -100,11 +100,20 @@ impl MonitorCore {
             "pid" => std::process::id(),
         );
         let detector = Detector::with_interval_ms(cfg.interval_ms);
+        let previous = store.try_read_latest().unwrap_or_else(|error| {
+            crate::log_event!(
+                Level::Warn,
+                "monitor",
+                "previous snapshot unreadable, accepted connections not restored",
+                "error" => error
+            );
+            None
+        });
         Self {
             cfg,
             store,
             detector,
-            sampler: Sampler::new(),
+            sampler: Sampler::resume(previous.as_ref()),
             started_at_ms: now_ms(),
             start_time_ticks: crate::collect::process_start_time(std::process::id()),
             paused: false,

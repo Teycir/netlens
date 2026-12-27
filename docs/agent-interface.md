@@ -94,14 +94,20 @@ Remote endpoints in stored history (and so in baselines, anomalies,
 comparisons, timelines and graphs) are destinations only. A connection whose
 local address and port match a listener in the same network namespace is
 treated as accepted, and its client is left out; a running collector keeps
-treating it so after the listener closes. `/proc` does not record direction,
-so this is inferred: a process that connects out from a listened-on port is
-left out too. `connections` still lists every peer.
+treating it so after the listener closes, and across a collector restart
+(from `latest.json`). `/proc` does not record direction, so this is inferred:
+a process that connects out from a listened-on port is left out too, and a
+connection whose listener closed before the collector ever saw it is recorded
+as a destination. NetLens does not guess from port numbers, because that would
+let a process hide a destination by choosing its source port. `connections`
+still lists every peer and marks accepted rows `accepted: true`.
 
 An unconnected UDP socket on a temporary port (the kernel's
 `ip_local_port_range`) is counted in `listening` but is not treated as a
-service: it is not listed in `listeners` and raises no `new_listener`. A UDP
-service that picks such a port is therefore not flagged.
+service: it is listed in `transient_udp_endpoints` (cap 16), not `listeners`.
+`anomalies` raises `new_listener` for one that appears after a process's first
+sample and stays open for `--udp-hold-s`. `compare` and `timeline` leave these
+sockets out.
 
 ## `connections --json` → `data`
 
@@ -149,11 +155,17 @@ Filters: `--process <pid|name|pid@start_time_ticks>` (exact name case-insensitiv
 Same filters and bounds as `baselines`, plus threshold overrides:
 `--churn-min` (default 3, clamped 1..1024), `--burst-min-sockets` (default 4,
 clamped 1..1000000), `--burst-factor` (default 2.0, clamped 1.0..1000.0), and
-`--burst-min-above-max` (default 2, clamped 0..1000000). The effective values
-are echoed in `data.thresholds`. Anomalies compare the latest sample with
-earlier samples in the same window for the same `(pid, start_time_ticks)`
-identity. Processes without at least `min_baseline_samples` earlier samples are
-skipped and counted in `processes_below_baseline`.
+`--burst-min-above-max` (default 2, clamped 0..1000000), `--recent-s` (default
+60, clamped 0..86400) and `--udp-hold-s` (default 30, clamped 1..86400). The
+effective values are echoed in `data.thresholds`. The newest sample, and every
+sample up to `recent_s` seconds before it, is compared with the earlier samples
+in the same window for the same `(pid, start_time_ticks)` identity;
+`--recent-s 0` judges only the newest. A deviation seen in several samples is
+reported once, and `last_seen` is the time of the flagged sample. Evidence
+labels starting `latest_` describe that sample. At most 8 findings of a kind
+are listed per process, newest first; `total_anomalies` counts the rest and
+`truncated` is then true. Processes without at least `min_baseline_samples`
+earlier samples are skipped and counted in `processes_below_baseline`.
 
 - `window_s`, `min_baseline_samples`, `thresholds`, `samples_in_window`,
   `evaluated_processes`, `processes_below_baseline`, `total_anomalies`,
@@ -166,7 +178,9 @@ skipped and counted in `processes_below_baseline`.
   baseline samples — so a port swap with an unchanged count is still caught.
   When baseline history predates listener-endpoint collection, the finding
   falls back to count comparison and says so in `limitations`. Evidence may
-  include `new_listen_endpoint` items.
+  include `new_listen_endpoint` items. A temporary-port UDP socket held open
+  counts too (see above), with a limitation saying it may be a long-running
+  client.
 - `severity`: `info` | `notice` | `attention`; `confidence`: `high` | `medium` | `low`.
   Severity and confidence are separate. Confidence is a heuristic
   evidence-strength tier, not a calibrated probability. It combines three signals:
@@ -183,7 +197,7 @@ Thresholds (defaults shown; override with the flags above): `connection_burst`
 requires at least `--burst-min-sockets` sockets, at least
 `--burst-min-above-max` above the baseline maximum, and at least `--burst-factor`
 times the baseline average. `destination_churn` requires at least `--churn-min`
-new destinations in the latest sample. Port anomalies are
+new destinations in one sample. Port anomalies are
 only reported when the baseline already observed destination ports for that
 process identity.
 

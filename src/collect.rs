@@ -638,13 +638,16 @@ fn port_range_or_default(read: std::io::Result<String>) -> RangeInclusive<u16> {
         })
 }
 
+/// Identifies one connection across samples and collector restarts.
+type ConnectionKey = (u64, String, String);
+
 /// What classifying one sample needs from the host and from earlier samples.
 /// A long-running collector keeps one; a one-shot query starts empty.
 pub struct Sampler {
     ephemeral: RangeInclusive<u16>,
-    /// `(netns, inode)` of accepted connections in the last sample, so they
-    /// stay inbound after their listener closes.
-    accepted: HashSet<(u64, u64)>,
+    /// Accepted connections in the last sample (inode, local, remote), so
+    /// they stay inbound after their listener closes.
+    accepted: HashSet<ConnectionKey>,
 }
 
 impl Default for Sampler {
@@ -664,6 +667,19 @@ impl Sampler {
             ephemeral: port_range_or_default(range),
             ..Self::default()
         }
+    }
+
+    /// Sampler that already knows the accepted connections of an earlier
+    /// snapshot, so a restarted collector does not forget them.
+    pub fn resume(previous: Option<&Snapshot>) -> Self {
+        let mut sampler = Self::new();
+        sampler.accepted = previous
+            .into_iter()
+            .flat_map(|s| &s.connections)
+            .filter(|c| c.accepted)
+            .filter_map(|c| Some((c.inode, c.local.clone(), c.remote.clone()?)))
+            .collect();
+        sampler
     }
 
     /// Collect one point-in-time snapshot. Pure read of `/proc`.
@@ -728,6 +744,7 @@ fn build_snapshot(
         remotes: BTreeMap<String, ()>,
         connecting_remotes: BTreeMap<String, ()>,
         listeners: BTreeMap<String, ()>,
+        transient_udp_endpoints: BTreeMap<String, ()>,
     }
     let mut aggs: BTreeMap<(u32, u64), Agg> = BTreeMap::new();
     let listeners = listener_index(&raw);
@@ -811,11 +828,15 @@ fn build_snapshot(
         }
         cov.sockets_total += 1;
 
-        let socket_id = (s.netns, s.inode);
-        let inbound = s.remote.is_some()
-            && (is_inbound(&listeners, s) || sampler.accepted.contains(&socket_id));
-        if inbound && s.inode != 0 {
-            accepted.insert(socket_id);
+        let key = s
+            .remote
+            .as_ref()
+            .map(|remote| (s.inode, s.local.clone(), remote.clone()));
+        let inbound = key
+            .as_ref()
+            .is_some_and(|k| is_inbound(&listeners, s) || sampler.accepted.contains(k));
+        if let Some(k) = key.filter(|_| inbound && s.inode != 0) {
+            accepted.insert(k);
         }
 
         if let (Some(pid), Some(pname)) = (pid, pname.clone()) {
@@ -831,6 +852,7 @@ fn build_snapshot(
                 remotes: BTreeMap::new(),
                 connecting_remotes: BTreeMap::new(),
                 listeners: BTreeMap::new(),
+                transient_udp_endpoints: BTreeMap::new(),
             });
             agg.sockets += 1;
             let is_connecting =
@@ -842,6 +864,7 @@ fn build_snapshot(
                     agg.listening += 1;
                     if sampler.is_transient_udp(s) {
                         agg.transient_udp += 1;
+                        agg.transient_udp_endpoints.insert(s.local.clone(), ());
                     } else {
                         agg.listeners.insert(s.local.clone(), ());
                     }
@@ -873,6 +896,7 @@ fn build_snapshot(
             attribution_reason: reason,
             owner_candidates,
             owner_candidates_truncated,
+            accepted: inbound,
         });
     }
 
@@ -904,6 +928,12 @@ fn build_snapshot(
             connecting: a.connecting,
             listening: a.listening,
             transient_udp: a.transient_udp,
+            // `anomalies` lowers its confidence when this cap was reached.
+            transient_udp_endpoints: a
+                .transient_udp_endpoints
+                .into_keys()
+                .take(MAX_LISTENERS_PER_PROCESS)
+                .collect(),
             activity: activity_score(a.established, a.connecting, a.other),
             remotes,
             connecting_remotes,
@@ -1642,6 +1672,7 @@ mod tests {
         let p = &snap.processes[0];
         assert_eq!((p.listening, p.transient_udp), (3, 1));
         assert_eq!(p.listeners, ["0.0.0.0:40001", "0.0.0.0:53"]);
+        assert_eq!(p.transient_udp_endpoints, ["0.0.0.0:40000"]);
     }
 
     #[test]
@@ -1660,6 +1691,27 @@ mod tests {
             remotes_of(&sample(vec![accepted]), SERVER),
             ["10.0.0.2:51000"]
         );
+    }
+
+    #[test]
+    fn a_restarted_collector_still_knows_accepted_connections() {
+        let listener = sock("tcp", "0.0.0.0:8080", None, 1, 1);
+        let accepted = sock("tcp", "10.0.0.1:8080", Some("10.0.0.2:51000"), 2, 1);
+        let owned: &[(u64, &[u32])] = &[(1, &[SERVER]), (2, &[SERVER])];
+        let before = snapshot_of(1, vec![listener, accepted.clone()], owned);
+        // Through JSON, as it travels in `latest.json`.
+        let json = serde_json::to_string(&before).unwrap();
+        let before: Snapshot = serde_json::from_str(&json).unwrap();
+
+        let mut resumed = Sampler::resume(Some(&before));
+        let after = snapshot_with(&mut resumed, 2, vec![accepted], owned);
+        assert!(remotes_of(&after, SERVER).is_empty());
+
+        // The same inode with another peer is a different connection.
+        let other = sock("tcp", "10.0.0.1:8080", Some("10.0.0.9:443"), 2, 1);
+        let mut resumed = Sampler::resume(Some(&before));
+        let after = snapshot_with(&mut resumed, 2, vec![other], owned);
+        assert_eq!(remotes_of(&after, SERVER), ["10.0.0.9:443"]);
     }
 
     #[test]

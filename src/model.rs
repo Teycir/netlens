@@ -153,6 +153,10 @@ pub struct Connection {
     /// True when more candidate owners existed than `owner_candidates` holds.
     #[serde(default, skip_serializing_if = "is_false")]
     pub owner_candidates_truncated: bool,
+    /// Inferred: a local listener accepted this connection, so its peer is not
+    /// counted as a destination.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub accepted: bool,
 }
 
 /// Per-process network activity derived from sockets.
@@ -177,6 +181,11 @@ pub struct ProcInfo {
     /// but not treated as a service.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub transient_udp: u32,
+    /// Local endpoints behind `transient_udp`, capped like `listeners`. One
+    /// that stays open can receive from anyone, which `anomalies` checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "de_clean_vec")]
+    pub transient_udp_endpoints: Vec<String>,
     /// Documented connection-activity score, never bytes.
     pub activity: u32,
     /// Distinct remote endpoints, capped for bounded output. Excludes clients
@@ -285,6 +294,11 @@ pub struct ProcFrame {
     /// but not treated as a service.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub transient_udp: u32,
+    /// Local endpoints behind `transient_udp`, capped like `listeners`. One
+    /// that stays open can receive from anyone, which `anomalies` checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "de_clean_vec")]
+    pub transient_udp_endpoints: Vec<String>,
     pub activity: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(deserialize_with = "de_clean_vec")]
@@ -418,6 +432,7 @@ impl From<&Snapshot> for Frame {
                     connecting: p.connecting,
                     listening: p.listening,
                     transient_udp: p.transient_udp,
+                    transient_udp_endpoints: p.transient_udp_endpoints.clone(),
                     activity: p.activity,
                     remotes: p.remotes.clone(),
                     connecting_remotes: p.connecting_remotes.clone(),

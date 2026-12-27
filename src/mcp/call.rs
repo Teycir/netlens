@@ -189,6 +189,16 @@ pub fn call_tool(store: &Store, name: &str, args: &Value) -> Result<String, Stri
                 burst_min_latest_sockets: arg_u32(args, "burst_min_sockets", 4, 1, 1_000_000)?,
                 burst_factor: arg_f64(args, "burst_factor", 2.0, 1.0, 1000.0)?,
                 burst_min_above_max: arg_u32(args, "burst_min_above_max", 2, 0, 1_000_000)?,
+                recent_s: arg_u32(args, "recent_s", intel::DEFAULT_RECENT_S as u32, 0, 86_400)?
+                    .into(),
+                udp_hold_s: arg_u32(
+                    args,
+                    "udp_hold_s",
+                    intel::DEFAULT_UDP_HOLD_S as u32,
+                    1,
+                    86_400,
+                )?
+                .into(),
             }
             .clamped();
             let (loaded, data) = intel::anomalies_with_thresholds(

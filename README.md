@@ -373,6 +373,20 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this section. Small fixes use a patch tag.
 
+### Unreleased
+
+**Changed**
+- `anomalies` judges every sample from the last 60 s, not only the newest (`--recent-s`; `0` restores the old behaviour), and lists at most 8 findings of a kind per process.
+- History and event trimming no longer loads the whole file.
+
+**Added**
+- A temporary-port UDP socket that stays open for `--udp-hold-s` (30 s) raises `new_listener`.
+- `connections` rows carry `accepted`, and a restarted collector still knows its accepted connections.
+
+**Fixed**
+- UDP clients and servers that are shutting down no longer raise anomalies.
+- `timeline` and `compare` no longer count temporary-port UDP sockets.
+
 ### v0.10.3 — 2026-12-27
 
 **Security**

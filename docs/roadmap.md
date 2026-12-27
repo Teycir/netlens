@@ -57,6 +57,12 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] `timeline`: bounded reconstruction of what stored history observed for a process selector or a whole window — first/last observations, new destinations, listener increases, and deep-attribution identity changes, each with evidence, confidence, and limitations.
 - [x] MCP tool `netlens_timeline` and `netlens.timeline`-style query schema coverage.
 
+## Detection gaps (unreleased)
+
+- [x] `anomalies` judges every sample in a recent window, so a deviation does not vanish when the next sample arrives.
+- [x] A temporary-port UDP socket held open is reported as a new listener.
+- [x] Accepted connections are remembered across a collector restart.
+
 ## Listening-port history (v0.10.2)
 
 - [x] Frames record bounded local listen/bind endpoints per process (`listeners`, cap 16), flowing through snapshots, history, redacted exports, and baselines (`known_listen_endpoints`).

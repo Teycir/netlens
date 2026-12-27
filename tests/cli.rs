@@ -965,6 +965,7 @@ fn deep_attribution_graph_and_history_commands_report_evidence() {
     let now = now_ms();
     let identity = ProcFrame {
         transient_udp: 0,
+        transient_udp_endpoints: vec![],
         pid: 4242,
         start_time_ticks: 77,
         name: "python".into(),

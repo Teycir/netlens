@@ -122,6 +122,12 @@ enum Cmd {
         /// Burst must exceed the baseline maximum by at least this many sockets (default: 2)
         #[arg(long, default_value_t = 2u32)]
         burst_min_above_max: u32,
+        /// Also judge samples this many seconds before the newest (0: newest only)
+        #[arg(long, default_value_t = intel::DEFAULT_RECENT_S)]
+        recent_s: u64,
+        /// Seconds a temporary-port UDP socket must stay open to count as a listener
+        #[arg(long, default_value_t = intel::DEFAULT_UDP_HOLD_S)]
+        udp_hold_s: u64,
         #[arg(long)]
         limit: Option<u32>,
         #[arg(long)]
@@ -469,11 +475,13 @@ fn human_anomalies(d: &intel::AnomaliesData) {
         d.total_anomalies
     );
     println!(
-        "Thresholds: churn_min={} burst_min_sockets={} burst_factor={} burst_min_above_max={}",
+        "Thresholds: churn_min={} burst_min_sockets={} burst_factor={} burst_min_above_max={} recent_s={} udp_hold_s={}",
         d.thresholds.churn_min_destinations,
         d.thresholds.burst_min_latest_sockets,
         d.thresholds.burst_factor,
-        d.thresholds.burst_min_above_max
+        d.thresholds.burst_min_above_max,
+        d.thresholds.recent_s,
+        d.thresholds.udp_hold_s
     );
     for a in &d.anomalies {
         println!(
@@ -1029,6 +1037,8 @@ fn run() -> Result<(), String> {
                 burst_min_sockets,
                 burst_factor,
                 burst_min_above_max,
+                recent_s,
+                udp_hold_s,
                 limit,
                 json,
             } => {
@@ -1041,6 +1051,8 @@ fn run() -> Result<(), String> {
                     burst_min_latest_sockets: burst_min_sockets,
                     burst_factor,
                     burst_min_above_max,
+                    recent_s,
+                    udp_hold_s,
                 }
                 .clamped();
                 let now = now_ms();

@@ -524,7 +524,8 @@
           "type": "array",
           "items": { "$ref": "#/$defs/ownerIdentity" }
         },
-        "owner_candidates_truncated": { "type": "boolean" }
+        "owner_candidates_truncated": { "type": "boolean" },
+        "accepted": { "type": "boolean" }
       }
     },
     "ownerIdentity": {

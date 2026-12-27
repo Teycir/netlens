@@ -19,7 +19,8 @@ mod tests;
 mod timeline;
 
 pub use anomaly::{
-    AnomaliesData, Anomaly, AnomalyThresholds, anomalies, anomalies_with_thresholds,
+    AnomaliesData, Anomaly, AnomalyThresholds, DEFAULT_RECENT_S, DEFAULT_UDP_HOLD_S, anomalies,
+    anomalies_with_thresholds,
 };
 pub use baseline::{BaselineData, ProcessBaseline, baselines};
 pub use compare::{CompareData, ProcessChange, compare};

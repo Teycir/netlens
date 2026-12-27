@@ -1298,6 +1298,7 @@ mod tests {
             attribution_reason: Some("test".into()),
             owner_candidates: vec![],
             owner_candidates_truncated: false,
+            accepted: false,
         };
         let mut snap = Snapshot {
             ts_ms: now - 100_000_000,

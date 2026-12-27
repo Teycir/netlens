@@ -133,6 +133,7 @@
         "connecting": { "type": "integer" },
         "listening": { "type": "integer" },
         "transient_udp": { "type": "integer" },
+        "transient_udp_endpoints": { "type": "array", "items": { "type": "string" } },
         "activity": { "type": "integer" },
         "remotes": { "type": "array", "items": { "type": "string" } },
         "connecting_remotes": { "type": "array", "items": { "type": "string" } },

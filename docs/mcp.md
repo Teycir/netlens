@@ -43,7 +43,7 @@ When `NETLENS_STATE_DIR` is omitted, NetLens uses `$XDG_STATE_HOME/netlens` or
 | `netlens_events` | `events --json` | `since`, `kind`, `search`, `min_severity`, `limit` |
 | `netlens_diagnose` | `diagnose --json` | `topic`, `process`, `since` |
 | `netlens_baselines` | `baselines --json` | `since`, `process`, `min_samples`, `limit` |
-| `netlens_anomalies` | `anomalies --json` | `since`, `process`, `min_samples`, `churn_min`, `burst_min_sockets`, `burst_factor`, `burst_min_above_max`, `limit` |
+| `netlens_anomalies` | `anomalies --json` | `since`, `process`, `min_samples`, `churn_min`, `burst_min_sockets`, `burst_factor`, `burst_min_above_max`, `recent_s`, `udp_hold_s`, `limit` |
 | `netlens_investigate` | `investigate --json` | `process` (required), `since`, `min_samples`, `limit` |
 | `netlens_compare` | `compare --json` | `since_a` and `since_b` (required; `since_a` greater), `limit` |
 | `netlens_timeline` | `timeline --json` | `since` (default 1h), `process`, `limit` |

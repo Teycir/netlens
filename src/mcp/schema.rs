@@ -154,7 +154,7 @@ pub fn tools() -> Vec<Value> {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 1024,
-                    "description": "Minimum new remote endpoints in the latest sample for destination_churn. Default 3."
+                    "description": "Minimum new remote endpoints in one sample for destination_churn. Default 3."
                 },
                 "burst_min_sockets": {
                     "type": "integer",
@@ -173,6 +173,18 @@ pub fn tools() -> Vec<Value> {
                     "minimum": 0,
                     "maximum": 1000000,
                     "description": "Latest sockets must exceed the baseline maximum by at least this many for connection_burst. Default 2."
+                },
+                "recent_s": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 86400,
+                    "description": "Also judge samples taken this many seconds before the newest one. 0 judges only the newest. Default 60."
+                },
+                "udp_hold_s": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 86400,
+                    "description": "Seconds an unconnected UDP socket on a temporary port must stay open to count as a new listener. Default 30."
                 },
                 "limit": limit_property()
             }),

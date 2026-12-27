@@ -643,3 +643,175 @@ fn compare_does_not_report_temporary_udp_sockets_as_a_change() {
     assert_eq!((data.samples_a, data.samples_b), (1, 1));
     assert!(data.changes.is_empty(), "{:?}", data.changes);
 }
+
+/// One sample per `step_ms`, oldest first, the newest a second before `now`.
+fn evenly_spaced(name: &str, now: i64, step_ms: i64, procs: Vec<ProcFrame>) -> Store {
+    let n = procs.len() as i64;
+    let frames: Vec<Frame> = procs
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| frame(now - 1000 - (n - 1 - i as i64) * step_ms, vec![p]))
+        .collect();
+    store_with(name, &frames).0
+}
+
+fn findings(store: &Store, now: i64, recent_s: u64) -> Vec<Anomaly> {
+    let thresholds = AnomalyThresholds {
+        recent_s,
+        ..Default::default()
+    };
+    anomalies_with_thresholds(store, 3600, None, 3, 50, now, thresholds)
+        .1
+        .anomalies
+}
+
+/// A process holding one TCP listener plus the given temporary-port UDP sockets.
+fn udp_proc(endpoints: &[&str]) -> ProcFrame {
+    let count = endpoints.len() as u32;
+    let mut p = pf(10, 100, "svc", 1 + count, 1 + count, &[]);
+    p.transient_udp = count;
+    p.transient_udp_endpoints = endpoints.iter().map(|e| e.to_string()).collect();
+    p
+}
+
+#[test]
+fn a_deviation_is_still_reported_after_newer_samples() {
+    let now = 10_000_000i64;
+    let usual = pf(10, 100, "python", 1, 0, &["10.0.0.5:443"]);
+    let changed = pf(
+        10,
+        100,
+        "python",
+        2,
+        0,
+        &["10.0.0.5:443", "198.51.100.9:443"],
+    );
+    let mut procs = vec![usual.clone(), usual.clone(), usual.clone()];
+    procs.extend([changed.clone(), changed.clone(), changed]);
+    let store = evenly_spaced("recent", now, 2000, procs);
+    let found = findings(&store, now, 60);
+    let _ = std::fs::remove_dir_all(&store.dir);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, "new_destination");
+    // The time of the sample that deviated, not of the newest one.
+    assert_eq!(found[0].last_seen, iso_utc_from_ms(now - 5000));
+}
+
+#[test]
+fn only_samples_inside_the_recent_window_are_judged() {
+    let now = 10_000_000i64;
+    let usual = pf(10, 100, "python", 1, 0, &["10.0.0.5:443"]);
+    let changed = pf(
+        10,
+        100,
+        "python",
+        2,
+        0,
+        &["10.0.0.5:443", "198.51.100.9:443"],
+    );
+    let mut procs = vec![usual.clone(), usual.clone(), usual];
+    procs.extend([changed.clone(), changed.clone(), changed]);
+    let store = evenly_spaced("older", now, 2000, procs);
+    let newest_only = findings(&store, now, 0);
+    let too_short = findings(&store, now, 3);
+    let _ = std::fs::remove_dir_all(&store.dir);
+    assert!(newest_only.is_empty(), "{newest_only:?}");
+    assert!(too_short.is_empty(), "{too_short:?}");
+}
+
+#[test]
+fn a_udp_socket_held_open_on_a_temporary_port_is_a_new_listener() {
+    let now = 10_000_000i64;
+    let mut procs = vec![udp_proc(&[]), udp_proc(&[]), udp_proc(&[])];
+    procs.extend((0..5).map(|_| udp_proc(&["0.0.0.0:41641"])));
+    // 10 s apart: the socket is 40 s old in the newest sample.
+    let store = evenly_spaced("held", now, 10_000, procs);
+    let found = findings(&store, now, 60);
+    let _ = std::fs::remove_dir_all(&store.dir);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, "new_listener");
+    assert!(
+        found[0]
+            .evidence
+            .iter()
+            .any(|e| e.label == "new_listen_endpoint" && e.value == "0.0.0.0:41641")
+    );
+    // Reported once, when it had been open for 30 s.
+    assert_eq!(found[0].last_seen, iso_utc_from_ms(now - 11_000));
+}
+
+#[test]
+fn short_lived_or_preexisting_udp_sockets_are_not_listeners() {
+    let now = 10_000_000i64;
+    // A new port in every sample, as a client that reopens its socket does.
+    let churn = [
+        "0.0.0.0:40001",
+        "0.0.0.0:40002",
+        "0.0.0.0:40003",
+        "0.0.0.0:40004",
+        "0.0.0.0:40005",
+        "0.0.0.0:40006",
+        "0.0.0.0:40007",
+        "0.0.0.0:40008",
+    ];
+    let store = evenly_spaced(
+        "churn",
+        now,
+        20_000,
+        churn.iter().map(|e| udp_proc(&[e])).collect(),
+    );
+    let churned = findings(&store, now, 600);
+    let _ = std::fs::remove_dir_all(&store.dir);
+    assert!(churned.is_empty(), "{churned:?}");
+
+    // Open since the first sample, so it is part of the baseline.
+    let store = evenly_spaced(
+        "preexisting",
+        now,
+        20_000,
+        (0..6).map(|_| udp_proc(&["0.0.0.0:41641"])).collect(),
+    );
+    let preexisting = findings(&store, now, 600);
+    let _ = std::fs::remove_dir_all(&store.dir);
+    assert!(preexisting.is_empty(), "{preexisting:?}");
+}
+
+#[test]
+fn one_busy_process_cannot_fill_the_results_across_the_window() {
+    let now = 10_000_000i64;
+    let usual = pf(10, 100, "python", 1, 0, &["10.0.0.5:443"]);
+    let mut procs = vec![usual.clone(), usual.clone(), usual];
+    // A different new destination in each of the last twelve samples.
+    procs.extend((1..=12).map(|i| {
+        let endpoint = format!("198.51.100.{i}:443");
+        pf(10, 100, "python", 1, 0, &[endpoint.as_str()])
+    }));
+    let store = evenly_spaced("busy", now, 2000, procs);
+    let data = anomalies(&store, 3600, None, 3, 50, now).1;
+    let _ = std::fs::remove_dir_all(&store.dir);
+    assert_eq!(data.anomalies.len(), 8, "{:?}", data.anomalies);
+    // The newest are kept, and the caller is told there were more.
+    assert_eq!(data.anomalies[0].last_seen, iso_utc_from_ms(now - 1000));
+    assert_eq!(data.total_anomalies, 12);
+    assert!(data.truncated);
+}
+
+#[test]
+fn a_held_udp_finding_from_a_capped_list_has_low_confidence() {
+    let now = 10_000_000i64;
+    let ports: Vec<String> = (0..16).map(|i| format!("0.0.0.0:{}", 40000 + i)).collect();
+    let listed: Vec<&str> = ports.iter().map(String::as_str).collect();
+    // Twenty sockets, sixteen listed: one that shows up later may not be new.
+    let mut capped = udp_proc(&listed);
+    capped.transient_udp = 20;
+    let mut moved = capped.clone();
+    moved.transient_udp_endpoints[0] = "0.0.0.0:41641".into();
+    let mut procs = vec![capped.clone(), capped.clone(), capped];
+    procs.extend((0..5).map(|_| moved.clone()));
+    let store = evenly_spaced("capped", now, 10_000, procs);
+    let found = findings(&store, now, 60);
+    let _ = std::fs::remove_dir_all(&store.dir);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].confidence, "low");
+    assert!(found[0].limitations.iter().any(|l| l.contains("truncated")));
+}

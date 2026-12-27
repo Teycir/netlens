@@ -81,8 +81,8 @@ the state directory.
 The `intel` module reads history frames like other queries and never writes.
 `baselines` summarizes known remote endpoints, destination ports, UTC active
 hours and weekdays, and socket/activity peaks per `(pid, start_time_ticks)`
-identity. `anomalies` compares the latest sample with earlier samples in the
-same window: new destination, new destination port, connection burst, new
+identity. `anomalies` compares each recent sample (`--recent-s`, default 60)
+with the samples before it in the same window: new destination, new destination port, connection burst, new
 listener, and destination churn. `new_listener` also diffs bounded local
 listen/bind endpoints per frame (`listeners`, cap 16) so port swaps with an
 unchanged count are caught; baselines expose `known_listen_endpoints`. Rule

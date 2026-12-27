@@ -75,6 +75,7 @@ pub fn redact_frame(f: &Frame) -> Frame {
                 remotes: redact_vec(&p.remotes),
                 connecting_remotes: redact_vec(&p.connecting_remotes),
                 listeners: redact_vec(&p.listeners),
+                transient_udp_endpoints: redact_vec(&p.transient_udp_endpoints),
                 ..p.clone()
             })
             .collect(),
@@ -284,5 +285,33 @@ pub fn redact_event(ev: &Event) -> Event {
         explanation: redact_endpoint_tokens(&ev.explanation),
         evidence,
         ..ev.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_endpoint_list_survives_frame_redaction() {
+        let raw = vec!["203.0.113.7:4444".to_string()];
+        let frame = Frame {
+            procs: vec![ProcFrame {
+                remotes: raw.clone(),
+                connecting_remotes: raw.clone(),
+                listeners: raw.clone(),
+                transient_udp_endpoints: raw,
+                ..Default::default()
+            }],
+            ts_ms: 1,
+            ifaces: vec![],
+            sockets_total: 0,
+            sockets_unattributed: 0,
+            sockets_ambiguous: 0,
+            pids_permission_denied: 0,
+            pids_truncated: false,
+        };
+        let json = serde_json::to_string(&redact_frame(&frame)).unwrap();
+        assert!(!json.contains("203.0.113.7"), "{json}");
     }
 }
