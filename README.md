@@ -97,6 +97,7 @@ NetLens does not guess. When a socket cannot be attributed to one process, it sa
 - 🩺 **Evidence-oriented diagnostics** — `diagnose` returns observations, candidate explanations, limitations, and suggested checks. It never claims a confirmed cause.
 - 🤖 **Agent-friendly JSON** — one envelope on every query, stable `schema_version`, and published JSON Schemas.
 - 🔌 **MCP server** — `netlens mcp` exposes every read-only feature as an MCP tool over stdio for AI agents.
+- 🖥️ **GNOME widget** — live speeds in the top bar, a graphical report window, and a double tap of Alt to stop or start it.
 - 🔒 **Privacy first** — no packet payloads, no packet capture, no firewall/routing/interface changes.
 - 💾 **Safe persistence** — single-writer lock, owner-only files, atomic writes, crash recovery, strict byte caps.
 
@@ -170,7 +171,7 @@ State directory resolution: `NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` > `$
 
 ### Top-bar widget and start at login (GNOME)
 
-![NetLens panel open under the top bar, showing live download and upload speeds, a graph, connection counts, busiest programs and recent notices](docs/assets/widget.png)
+<img src="docs/assets/widget.png" width="320" alt="NetLens panel under the top bar with live speeds, a graph, connection counts, busiest programs, notices, and the report and stop buttons (demo data)">
 
 ```bash
 cargo build --release
@@ -179,15 +180,21 @@ widget/install.sh --remove   # stop both from starting at login
 ~/.local/bin/netlens-widget --print   # a text summary in a terminal
 ```
 
-On GNOME 46 the widget is a Shell panel. After installing, restart GNOME Shell (X11: Alt+F2, `r`, Enter) or log in again; the installer switches user extensions on if they are off. Other GNOME versions get a plainer indicator menu, which needs GNOME's AppIndicator extension.
+On GNOME 46 the widget is a Shell panel. After installing, restart GNOME Shell (X11: Alt+F2, `r`, Enter) or log in again; the installer switches user extensions on if they are off. Other GNOME versions get a plainer indicator menu, which needs GNOME's AppIndicator extension and has no stop control or report window. The installer needs `python3-gi` and `gir1.2-ayatanaappindicator3-0.1`.
 
-On the GNOME 46 panel, tap Alt twice on its own to stop the widget, and twice again to start it. The "Stop widget" button does the same as the first double tap. Stopping hides the widget and ends its polling; the collector keeps recording. A stopped widget starts again at your next login.
+#### Stop and start
+
+Tap Alt twice on its own to stop the widget, and twice again to start it. The "Stop widget" button stops it too. Stopping hides the widget and ends its polling; the collector keeps recording. A stopped widget starts again at your next login.
 
 To see the double tap from any window, `widget/gnome/alt_tap.py` reads X11 raw key events, including those for other keys. It uses only key codes and timing, stores nothing, and prints only when Alt is tapped twice. It does not run on the lock screen. It needs X11, so it will not see keys typed into Wayland windows.
 
-"Open full report" opens a window (`widget/gnome/report.py`, needs GTK 4, libadwaita and `python3-gi-cairo`) with charts of the last 10 minutes or hour. It shows real addresses and writes nothing to disk.
+#### Report window
 
-Apart from starting and stopping the widget, the only action it takes on the system is the "Start monitoring" button. The installer needs `python3-gi` and `gir1.2-ayatanaappindicator3-0.1`.
+![NetLens report window showing totals, speed and socket graphs, sockets by state and top destinations (demo data)](docs/assets/report.png)
+
+"Open full report" opens a window with four tabs (Overview, Programs, Network, Events) covering the last 10 minutes or hour. Hover a graph to read its values, and use the refresh button for new data. It shows real addresses and writes nothing to disk. It needs `python3-gi-cairo`, `gir1.2-gtk-4.0` and `gir1.2-adw-1`.
+
+The widget's only actions on the system are the "Start monitoring" button and opening the report window.
 
 ### Debug logging
 
@@ -364,6 +371,7 @@ The collector is the only writer and holds an advisory `monitor.lock`, so only o
 NetLens is intentionally small in what it reads and stores:
 
 - **Never collected:** packet payloads, packet captures, DNS queries, TLS/application data.
+- **GNOME widget only:** its Alt listener receives X11 key events while the widget is installed and the screen is unlocked, and keeps none of them. See [`docs/privacy.md`](docs/privacy.md#gnome-widget).
 - **Never changed:** firewall, routing, interface, or network configuration.
 - **Written to disk:** `monitor` and `tui` store compact history frames, derived events, the latest snapshot, and a heartbeat. Export and report files are written only when you ask (`--out`, or `e` in the TUI), and logs only with `--log-file`.
 - **Local protection:** the state directory is created with mode `0700`; state and export files are mode `0600`. The collector never follows symlinks or hard links inside it, and refuses to write to a directory owned by another user (so a root collector cannot write into your own state directory; give it a separate `NETLENS_STATE_DIR`).
@@ -407,7 +415,7 @@ Not yet measured: CPU and memory benchmarks, high-process-count stress tests, an
 
 ## 📜 Changelog
 
-The latest release, v0.10.3 (2026-12-27), tightens security around the state directory and process data, and fixes history trimming, diagnosis, and reporting. Changes on `main` since then stop unusual input from hiding processes or stopping the MCP server, reduce noisy anomaly findings, and raise the default history cap to 16 MiB.
+The latest release, v0.10.3 (2026-12-27), tightens security around the state directory and process data, and fixes history trimming, diagnosis, and reporting. Changes on `main` since then stop unusual input from hiding processes or stopping the MCP server, reduce noisy anomaly findings, raise the default history cap to 16 MiB, and add a GNOME top-bar widget with a graphical report window.
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full history.
 

@@ -28,7 +28,7 @@ Under the state directory (`NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` >
 - `monitor.json` — collector heartbeat: pid, interval, retention, counts.
 - `exports/` — redacted bundles written from the TUI (`e`).
 
-History and events are each capped by size (`--max-bytes`, default 8 MiB) and
+History and events are each capped by size (`--max-bytes`, default 16 MiB) and
 retention (`--retention-s`, default 3600s). The collector validates explicit
 bounds: interval 250 ms-1 h, retention 1-86400 s, max bytes 1 KiB-1 GiB.
 The cap is per file, not a combined total for all state files. An over-budget
@@ -43,6 +43,25 @@ collector tick and at least every 30 seconds of wall time; after a failed
 sweep, the next tick retries it. Persistence failures are counted and exposed in
 the heartbeat and status; a frame counter increases only after a successful
 history write.
+
+## GNOME widget
+
+The optional widget in `widget/` reads `/proc/net/dev` and `/sys/class/net` for
+speeds, and gets everything else from read-only `netlens` queries.
+
+On GNOME 46, `widget/gnome/alt_tap.py` detects the double tap of Alt through
+XInput 2 raw events. **The process receives every key press and release, and
+mouse button presses, whichever window has the focus, including while you type
+passwords.** It uses key codes and timestamps only, stores and logs nothing, and
+its only output is the word `toggle`. It runs while the extension is enabled,
+also when the widget is stopped (it has to hear the next double tap), and is
+ended when the screen locks. Remove it with `widget/install.sh --remove` and a
+GNOME Shell restart.
+
+The report window (`widget/gnome/report.py`) runs an unredacted export plus the
+connection and anomaly queries. The data stays in that process's memory and is
+not written to disk. Real addresses are on screen, so take care when sharing
+your screen or a screenshot.
 
 ## Local file protection and single collector
 

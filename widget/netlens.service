@@ -1,6 +1,6 @@
 [Unit]
 Description=NetLens network activity collector
-Documentation=file:///home/teycir/Repos/netlens/README.md
+Documentation=https://github.com/Teycir/netlens#readme
 
 [Service]
 ExecStart=%h/.local/bin/netlens monitor --log-level warn

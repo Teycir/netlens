@@ -154,6 +154,16 @@ reports how many namespaces were read.
   processes the collector cannot inspect remain unread, and their sockets
   are absent rather than unattributed.
 
+## GNOME widget
+
+`widget/` is a client of the CLI and is not part of the Rust crate.
+
+- `gnome/extension.js`: the GNOME 46 top-bar panel. Speeds come from `/proc/net/dev` every 2 s, the rest from `netlens` queries every 10 s. Stopping it removes both timers.
+- `gnome/alt_tap.py`: a child process of the panel that prints `toggle` on a double tap of Alt, and exits when its pipe closes.
+- `gnome/report.py`: the GTK 4 report window, loaded from `export`, `connections` and `anomalies`.
+- `netlens_widget.py`: the indicator menu for other GNOME versions, and `--print`.
+- `install.sh`, `netlens.service`: start the collector and widget at login.
+
 ## Logging
 
 The `logging` module is a dependency-free structured logger. It supports
