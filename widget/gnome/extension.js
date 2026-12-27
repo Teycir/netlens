@@ -114,7 +114,7 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
     listenerLost() {
         this._stop.reactive = this._stop.can_focus = false;
         this._stop.opacity = 110;
-        this._hint.text = 'Alt twice is unavailable, so Stop is off';
+        this._hint.text = 'Double-tapping Alt is unavailable, so Stop is off';
         if (stopped)
             this.setStopped(false);
     }
@@ -181,7 +181,7 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
         this._stop = button('Stop widget', () => this.setStopped(true));
         this._stop.add_style_class_name('netlens-stop');
         card.add_child(box('netlens-tiles', [this._stop]));
-        this._hint = label('Tap Alt twice to stop or start', 'netlens-muted',
+        this._hint = label('Tap one Alt key twice quickly to stop or start', 'netlens-muted',
             {x_align: Clutter.ActorAlign.CENTER});
         card.add_child(this._hint);
         this.menu.box.add_style_class_name('netlens-menu');

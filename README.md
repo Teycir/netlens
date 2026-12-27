@@ -97,7 +97,7 @@ NetLens does not guess. When a socket cannot be attributed to one process, it sa
 - 🩺 **Evidence-oriented diagnostics** — `diagnose` returns observations, candidate explanations, limitations, and suggested checks. It never claims a confirmed cause.
 - 🤖 **Agent-friendly JSON** — one envelope on every query, stable `schema_version`, and published JSON Schemas.
 - 🔌 **MCP server** — `netlens mcp` exposes every read-only feature as an MCP tool over stdio for AI agents.
-- 🖥️ **GNOME widget** — live speeds in the top bar, a graphical report window, and a double tap of Alt to stop or start it.
+- 🖥️ **GNOME widget** — live speeds in the top bar, a graphical report window, and a quick double tap of one Alt key to stop or start it.
 - 🔒 **Privacy first** — no packet payloads, no packet capture, no firewall/routing/interface changes.
 - 💾 **Safe persistence** — single-writer lock, owner-only files, atomic writes, crash recovery, strict byte caps.
 
@@ -184,7 +184,7 @@ On GNOME 46 the widget is a Shell panel. After installing, restart GNOME Shell (
 
 #### Stop and start
 
-Tap Alt twice on its own to stop the widget, and twice again to start it. The "Stop widget" button stops it too. Stopping hides the widget and ends its polling; the collector keeps recording. A stopped widget starts again at your next login.
+Tap one Alt key twice quickly (less than 0.4 s apart) to stop the widget, and do the same to start it. That means two taps in a row, not both Alt keys pressed together. The "Stop widget" button stops it too. Stopping hides the widget and ends its polling; the collector keeps recording. A stopped widget starts again at your next login.
 
 To see the double tap from any window, `widget/gnome/alt_tap.py` reads X11 raw key events, including those for other keys. It uses only key codes and timing, stores nothing, and prints only when Alt is tapped twice. It does not run on the lock screen. It needs X11, so it will not see keys typed into Wayland windows.
 
