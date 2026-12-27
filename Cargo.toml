@@ -1,10 +1,13 @@
 [package]
 name = "netlens"
-version = "0.11.0"
+version = "0.13.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Agent-friendly Linux network TUI: understandable, read-only-queryable network activity"
 license = "MIT"
+repository = "https://github.com/Teycir/netlens"
+keywords = ["network", "monitoring", "linux", "proc", "tui", "mcp", "agents"]
+categories = ["command-line-utilities", "network-programming", "development-tools"]
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }

@@ -137,6 +137,18 @@ $ netlens diagnose --topic connectivity --process firefox
 - Linux
 - Rust 1.89 or newer (edition 2024)
 
+### Install
+
+```bash
+# Prebuilt binary from the latest GitHub release (no Rust needed)
+curl -fsSL https://raw.githubusercontent.com/Teycir/netlens/main/install.sh | sh
+
+# ...or with the GNOME widget and login autostart:
+curl -fsSL https://raw.githubusercontent.com/Teycir/netlens/main/install.sh | sh -s -- --widget
+```
+
+The script falls back to `cargo install --git` when no prebuilt binary matches your machine. Once published, `cargo install netlens` will also work.
+
 ### Build from source
 
 ```bash
