@@ -170,14 +170,18 @@ State directory resolution: `NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` > `$
 
 ### Top-bar widget and start at login (GNOME)
 
+![NetLens panel open under the top bar, showing live download and upload speeds, a graph, connection counts, busiest programs and recent notices](docs/assets/widget.png)
+
 ```bash
 cargo build --release
 widget/install.sh            # collector (systemd user service) and widget, both at login
-widget/install.sh --remove   # undo
-~/.local/bin/netlens-widget --print   # the same summary in a terminal
+widget/install.sh --remove   # stop both from starting at login
+~/.local/bin/netlens-widget --print   # a text summary in a terminal
 ```
 
-The widget is read-only apart from its "Start monitoring" item. It needs `python3-gi` and `gir1.2-ayatanaappindicator3-0.1`, plus GNOME's AppIndicator extension (enabled by default on Ubuntu).
+On GNOME 46 the widget is a Shell panel. After installing, restart GNOME Shell (X11: Alt+F2, `r`, Enter) or log in again; the installer switches user extensions on if they are off. Other GNOME versions get a plainer indicator menu, which needs GNOME's AppIndicator extension.
+
+The widget is read-only apart from its "Start monitoring" button. The installer needs `python3-gi` and `gir1.2-ayatanaappindicator3-0.1`.
 
 ### Debug logging
 
