@@ -6,7 +6,7 @@ use crate::model::*;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -99,13 +99,22 @@ fn for_each_line_rev(path: &Path, visit: impl FnMut(&str) -> bool) -> std::io::R
 fn for_each_line_rev_capped(
     path: &Path,
     max_record: usize,
+    visit: impl FnMut(&str) -> bool,
+) -> std::io::Result<()> {
+    match File::open(path) {
+        Ok(file) => walk_lines_rev(file, max_record, visit),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`for_each_line_rev`] over a file the caller has already opened, so it can
+/// apply its own checks first.
+fn walk_lines_rev(
+    mut file: File,
+    max_record: usize,
     mut visit: impl FnMut(&str) -> bool,
 ) -> std::io::Result<()> {
-    let mut file = match File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
     let mut emit = |line: &[u8]| -> bool {
         if line.is_empty() || line.len() > max_record {
             return true;
@@ -168,9 +177,13 @@ fn for_each_line_rev_capped(
 }
 
 /// Trim a chronological JSONL file to a fresh suffix that fits the byte budget.
-/// Malformed lines are skipped. When `keep_oversize_newest` is true, the newest
-/// fresh record is retained even if it alone exceeds `max_bytes`; strict callers
-/// pass false so the file never exceeds the cap.
+/// Malformed lines and lines over `MAX_RECORD_BYTES` (which no reader returns)
+/// are dropped. When `keep_oversize_newest` is true, the newest fresh record is
+/// retained even if it alone exceeds `max_bytes`; strict callers pass false so
+/// the file never exceeds the cap.
+///
+/// The file is read in chunks and only surviving records are held, so memory
+/// follows the byte budget rather than the file size.
 fn trim_jsonl<T: DeserializeOwned>(
     path: &Path,
     retention_s: u64,
@@ -185,64 +198,52 @@ fn trim_jsonl<T: DeserializeOwned>(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
-    if meta.len() <= max_bytes && !enforce_age {
+    let over_budget = meta.len() > max_bytes;
+    if !over_budget && !enforce_age {
         return Ok(false);
     }
-    // Read bytes: one damaged record must not stop every later trim.
-    let mut content = Vec::new();
-    open_state_file(OpenOptions::new().read(true), path)?.read_to_end(&mut content)?;
-    let lines = || content.split(|&b| b == b'\n').filter(|l| !l.is_empty());
-    let parse = |l: &[u8]| serde_json::from_slice::<T>(l).ok();
     // Over budget: cut below the cap so the following appends fit without
-    // rewriting the whole file on every sample.
-    let target = if meta.len() > max_bytes {
+    // rewriting the whole file on every sample. An age sweep of a file that
+    // already fits drops only stale records.
+    let target = if over_budget {
         max_bytes - max_bytes / 4
     } else {
-        max_bytes
+        u64::MAX
     };
-    let cutoff = now_ms - (retention_s as i64) * 1000;
-    if enforce_age && meta.len() <= max_bytes {
-        // Cheap early exit: newest-first, if any old line would survive, stop.
-        let all_fresh = lines().filter_map(parse).all(|v| timestamp(&v) >= cutoff);
-        if all_fresh {
-            return Ok(false);
-        }
-    }
-    let mut kept: Vec<&[u8]> = Vec::new();
+    let cutoff = now_ms.saturating_sub((retention_s as i64).saturating_mul(1000));
+    let mut newest_first: Vec<String> = Vec::new();
     let mut bytes: u64 = 0;
-    let mut first_fresh: Option<&[u8]> = None;
-    for line in lines().rev() {
-        let Some(v) = parse(line) else {
-            continue;
+    let mut found_stale = false;
+    let file = open_state_file(OpenOptions::new().read(true), path)?;
+    walk_lines_rev(file, MAX_RECORD_BYTES, |line| {
+        let Ok(value) = serde_json::from_str::<T>(line) else {
+            return true; // one damaged record must not stop every later trim
         };
-        if timestamp(&v) < cutoff {
-            break; // lines are chronological; older lines follow
-        }
-        if first_fresh.is_none() {
-            first_fresh = Some(line);
+        if timestamp(&value) < cutoff {
+            found_stale = true;
+            return false; // lines are chronological; older lines follow
         }
         let len = line.len() as u64 + 1;
-        // The newest record is kept whenever it fits the hard cap.
-        if bytes + len > target && !(kept.is_empty() && len <= max_bytes) {
-            break;
+        // The newest record is kept whenever it fits the hard cap, or always
+        // for `keep_oversize_newest`, so a caller can report "limited" instead
+        // of losing history.
+        let keep = bytes.saturating_add(len) <= target
+            || (newest_first.is_empty() && (len <= max_bytes || keep_oversize_newest));
+        if keep {
+            newest_first.push(line.to_owned());
+            bytes = bytes.saturating_add(len);
         }
-        kept.push(line);
-        bytes += len;
+        keep
+    })?;
+    if !over_budget && !found_stale {
+        return Ok(false);
     }
-    // Never drop every record when at least one fresh record exists: keep the
-    // newest so callers can report "limited" instead of losing history.
-    if keep_oversize_newest
-        && kept.is_empty()
-        && let Some(l) = first_fresh
-    {
-        kept.push(l);
-    }
-    kept.reverse();
-    let mut out = kept.join(&b'\n');
-    if !out.is_empty() {
-        out.push(b'\n');
-    }
-    write_state_file(path, &out)?;
+    replace_state_file(path, |out| {
+        newest_first.iter().rev().try_for_each(|line| {
+            out.write_all(line.as_bytes())?;
+            out.write_all(b"\n")
+        })
+    })?;
     Ok(true)
 }
 
@@ -697,6 +698,15 @@ fn open_private_append(path: &Path) -> std::io::Result<File> {
 /// Atomically replace a file inside the state directory. The temporary file is
 /// created exclusively, and the rename replaces a link instead of following it.
 pub fn write_state_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    replace_state_file(path, |out| out.write_all(data))
+}
+
+/// [`write_state_file`] for content produced piece by piece. The target is left
+/// untouched, and the temporary file removed, if anything fails.
+fn replace_state_file(
+    path: &Path,
+    fill: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     match fs::remove_file(&tmp) {
         Ok(()) => {}
@@ -707,9 +717,10 @@ pub fn write_state_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
         OpenOptions::new().write(true).create_new(true).mode(0o600),
         &tmp,
     )
-    .and_then(|mut f| {
-        f.write_all(data)?;
-        f.flush()
+    .and_then(|file| {
+        let mut out = BufWriter::new(file);
+        fill(&mut out)?;
+        out.flush()
     })
     .and_then(|()| fs::rename(&tmp, path));
     if written.is_err() {
@@ -873,6 +884,54 @@ mod tests {
         let f = s.read_frames(0);
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].ts_ms, 3000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trim_keeps_a_newest_suffix_of_a_file_spanning_many_read_chunks() {
+        let dir = tmpdir("trimchunks");
+        let s = Store::at(&dir);
+        let line = |ts: i64| serde_json::to_string(&frame(ts)).unwrap() + "\n";
+        let total = 8 * REV_READ_CHUNK / line(1_000_000).len();
+        let mut data = Vec::new();
+        for i in 0..total {
+            if i == total - 10 {
+                data.extend_from_slice(b"\xff damaged record\n");
+            }
+            data.extend_from_slice(line(1_000_000 + i as i64).as_bytes());
+        }
+        fs::write(s.history_path(), &data).unwrap();
+        let budget = 3 * REV_READ_CHUNK as u64;
+        assert!(
+            s.try_trim_history(3600, budget, 1_000_000 + total as i64)
+                .unwrap()
+        );
+        let out = fs::read(s.history_path()).unwrap();
+        assert!(out.len() as u64 <= budget - budget / 4);
+        assert!(std::str::from_utf8(&out).is_ok(), "damaged record dropped");
+        let kept: Vec<i64> = s.read_frames(0).iter().map(|f| f.ts_ms).collect();
+        let newest = 1_000_000 + total as i64 - 1;
+        let oldest = newest - kept.len() as i64 + 1;
+        assert!(kept.len() > total / 4);
+        assert_eq!(kept, (oldest..=newest).collect::<Vec<_>>());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temporary file");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn age_sweep_leaves_a_file_with_nothing_stale_untouched() {
+        let dir = tmpdir("freshsweep");
+        let s = Store::at(&dir);
+        let data = format!(
+            "{}\nnot json\n",
+            serde_json::to_string(&frame(99_000)).unwrap()
+        );
+        fs::write(s.history_path(), &data).unwrap();
+        assert!(
+            !s.try_trim_history_full(60, u64::MAX, 100_000, true)
+                .unwrap()
+        );
+        assert_eq!(fs::read_to_string(s.history_path()).unwrap(), data);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -82,7 +82,7 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] Timeline and baseline readiness treat incomplete or insufficient baselines consistently.
 - [x] History readers cap record size; zero-frame reads return nothing.
 - [x] Separate truncation flags for remote, connecting, and listener endpoints.
-- [ ] History trimming still loads the whole file; make it streaming.
+- [x] History and event trimming read the file in chunks and hold only the records they keep.
 
 ## Later
 
