@@ -24,6 +24,14 @@ def host_of(endpoint):
     return host[7:] if host.startswith("::ffff:") and "." in host else host
 
 
+def public(host):
+    """True for a global unicast address, the only kind worth a lookup."""
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
+
+
 def _pack(host):
     return socket.inet_pton(socket.AF_INET6 if ":" in host else socket.AF_INET, host)
 

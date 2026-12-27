@@ -2,7 +2,10 @@
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this file. Small fixes use a patch tag.
 
-## Unreleased
+## v0.12.0 — 2026-12-27
+
+**Added**
+- The report window labels destinations by provider from cached public prefix lists — AWS region and service, GCP region, DigitalOcean city, Cloudflare, and Tor exit nodes (amber) — downloaded into `~/.local/share/netlens/providers/` and refreshed weekly (Tor daily). It also links each public destination to its bgp.he.net page — the address, AS number and prefix each get their own link — with open buttons on socket rows, local addresses and IPs inside event evidence. Well-known listening ports link to the IANA service-names database, program cards filter the report to that program, tiles and socket-state legend entries jump to the relevant tab, and enriched results show RPKI status. A header toggle enriches destinations online through the free ipctl.io API (ASN, prefix, company, city, reverse DNS, RPKI), off by default and cached for a week in `~/.local/share/netlens/lookups.json`. Top-destination counts filter the Network tab to that address, anomaly rows get an Explain button that runs `netlens explain` in a dialog, and a header toggle refreshes the report every 30 seconds.
 
 **Fixed**
 - "Open full report" failed when a report window from before an update was still open.

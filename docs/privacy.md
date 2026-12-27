@@ -71,10 +71,23 @@ can edit that file, so check `netlens expect list` if a finding goes missing.
 Destination owners come from an optional ip2asn file you place in
 `~/.local/share/netlens/`. Lookups are local.
 
+The report window's provider labels come from public prefix lists — Tor exit
+addresses, AWS, GCP, DigitalOcean and Cloudflare ranges — downloaded once into
+`~/.local/share/netlens/providers/` and refreshed weekly (Tor daily). Only the
+list URLs are fetched; nothing about your destinations is sent. A missing or
+damaged list simply names nothing.
+
+The report window's optional enrichment is the one feature that contacts the
+network per address: when enabled from the header toggle (remembered in
+`~/.config/netlens/report.json`), each public destination is requested once
+from the free ipctl.io API and the answer cached for a week in
+`~/.local/share/netlens/lookups.json`. Only the address being looked up is
+sent. It is off by default.
+
 The report window (`widget/gnome/report.py`) runs an unredacted export plus the
 connection and anomaly queries. The data stays in that process's memory and is
-not written to disk. Real addresses are on screen, so take care when sharing
-your screen or a screenshot.
+not written to disk, apart from the optional lookup cache above. Real addresses
+are on screen, so take care when sharing your screen or a screenshot.
 
 ## Local file protection and single collector
 

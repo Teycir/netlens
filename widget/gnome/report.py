@@ -3,7 +3,7 @@
 
 The only thing it changes is the list of behaviour marked as expected.
 """
-import hashlib, json, math, os, subprocess, sys, threading, time
+import hashlib, json, math, os, re, subprocess, sys, threading, time
 from collections import Counter
 
 import gi
@@ -11,7 +11,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-import owners
+import lookup, owners, providers
 
 BIN = os.path.expanduser("~/.local/bin/netlens")
 DOWN, UP = (.36, .86, .80), (.69, .58, .98)
@@ -32,7 +32,7 @@ def size(n):
         n /= 1024
 
 
-def load(minutes):
+def load(minutes, enrich=False):
     since = f"{minutes}m"
     data = query("export", "--since", since, "--yes", "--format", "json")
     sockets = query("connections", "--limit", "500", "--json")["data"]
@@ -44,8 +44,10 @@ def load(minutes):
                                    "--json")["data"]["connections"]]
     data["anomalies"] = query("anomalies", "--since", since, "--json")["data"]["anomalies"]
     data["expected"] = query("expect", "list", "--json")
-    data["owners"] = owners.lookup([owners.host_of(c["remote"])
-                                    for c in data["connections"] if c["remote"]])
+    hosts = [owners.host_of(c["remote"]) for c in data["connections"] if c["remote"]]
+    data["owners"] = owners.lookup(hosts)
+    data["providers"] = providers.lookup(hosts)
+    data["enrich"] = lookup.enrich(hosts) if enrich else {}
     return data
 
 
@@ -140,10 +142,63 @@ def chart(series, fmt, height=200, marks=(), labels=True):
     return area(height, draw, tip)
 
 
+def open_uri(uri):
+    Gio.AppInfo.launch_default_for_uri(uri, None)
+
+
+def bgp_url(host):
+    return f"https://bgp.he.net/ip/{host}" if owners.public(host) else None
+
+
+def port_url(port):
+    """IANA's service-names page for a well-known port, else None."""
+    if 0 < port < 1024:
+        return ("https://www.iana.org/assignments/service-names-port-numbers/"
+                f"service-names-port-numbers.xhtml?search={port}")
+    return None
+
+
+IPV4_IN_TEXT = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+IPV6_IN_TEXT = re.compile(r"\[([0-9a-fA-F:]+)\]")
+
+
+def evidence_host(text):
+    """The first public IP in an evidence string, if there is one."""
+    candidates = ([owners.host_of(text)] + IPV4_IN_TEXT.findall(text)
+                  + IPV6_IN_TEXT.findall(text))
+    for candidate in candidates:
+        if owners.public(candidate):
+            return candidate
+    return None
+
+
+def uri_button(uri, tooltip):
+    button = Gtk.Button(icon_name="go-to-symbolic", valign=Gtk.Align.CENTER,
+                        tooltip_text=tooltip, css_classes=["flat"])
+    button.connect("clicked", lambda _b, u=uri: open_uri(u))
+    return button
+
+
+def link_label(text, markup=None):
+    label = Gtk.Label(xalign=0, width_chars=18, max_width_chars=40, ellipsize=3,
+                      tooltip_text=text, selectable=True)
+    if markup is None:
+        label.set_text(text)
+    else:
+        label.set_markup(markup)
+        label.connect("activate-link", lambda _l, uri: (open_uri(uri), True)[1])
+    return label
+
+
 def bars(rows, color):
+    """rows: (plain text, value, markup or None, on_pick or None)."""
     grid = Gtk.Grid(column_spacing=12, row_spacing=8)
-    peak = max((v for _, v in rows), default=1)
-    for i, (name, value) in enumerate(rows):
+    peak = max((row[1] for row in rows), default=1)
+    for i, row in enumerate(rows):
+        text, value = row[0], row[1]
+        markup = row[2] if len(row) > 2 else None
+        on_pick = row[3] if len(row) > 3 else None
+
         def draw(cr, w, _h, share=value / peak):
             cr.set_source_rgba(1, 1, 1, .07)
             cr.rectangle(0, 4, w, 6)
@@ -151,13 +206,20 @@ def bars(rows, color):
             cr.set_source_rgb(*color)
             cr.rectangle(0, 4, max(w * share, 3), 6)
             cr.fill()
-        grid.attach(Gtk.Label(label=name, xalign=0, width_chars=18, max_width_chars=40, ellipsize=3, tooltip_text=name), 0, i, 1, 1)
+        grid.attach(link_label(text, markup), 0, i, 1, 1)
         grid.attach(area(14, draw), 1, i, 1, 1)
-        grid.attach(Gtk.Label(label=str(value), xalign=1), 2, i, 1, 1)
+        if on_pick:
+            pick = Gtk.Button(label=str(value), valign=Gtk.Align.CENTER, css_classes=["flat"],
+                              tooltip_text="Show the sockets behind this")
+            pick.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+            pick.connect("clicked", lambda _b, f=on_pick: f())
+            grid.attach(pick, 2, i, 1, 1)
+        else:
+            grid.attach(Gtk.Label(label=str(value), xalign=1), 2, i, 1, 1)
     return grid if rows else Gtk.Label(label="Nothing recorded")
 
 
-def donut(parts):
+def donut(parts, pick=None):
     total = sum(n for _, n in parts) or 1
 
     def draw(cr, w, h):
@@ -178,8 +240,17 @@ def donut(parts):
     legend = Gtk.Box(orientation=1, spacing=4, valign=3)
     for (name, n), color in zip(parts, PALETTE):
         hexa = "#%02x%02x%02x" % tuple(int(c * 255) for c in color)
-        legend.append(Gtk.Label(xalign=0, use_markup=True,
-                                label=f"<span color='{hexa}'>●</span> {esc(name)}  <b>{n}</b>"))
+        dot = f"<span color='{hexa}'>●</span>"
+        if pick and name != "other":
+            item = Gtk.Label(
+                xalign=0, use_markup=True, selectable=True,
+                label=f"{dot} <a href=\"state:{esc(name)}\">{esc(name)}</a>  <b>{n}</b>",
+                tooltip_text=f"Show {name} sockets")
+            item.connect("activate-link", lambda _l, uri: (pick(uri[6:]), True)[1])
+        else:
+            item = Gtk.Label(xalign=0, use_markup=True,
+                             label=f"{dot} {esc(name)}  <b>{n}</b>")
+        legend.append(item)
     box.append(legend)
     return box
 
@@ -213,13 +284,60 @@ def group(title, rows, empty):
     return box
 
 
-def pages(data, change):
+def pages(data, change, navigate, explain):
     frames = data["frames"]
     known = data["owners"]
+    clouds = data.get("providers") or {}
+    enriched = data.get("enrich") or {}
     exes = {p["pid"]: p.get("exe", "") for f in frames for p in f["procs"]}
+    controls = {}
+
+    def pick_text(text):
+        if entry := controls.get("search"):
+            entry.set_text(text)
+            on_search(entry)
+        navigate("Network")
+
+    def segments_for(host):
+        """[(text, url)] owner and enrichment pieces for a host."""
+        segs = [(known[host], None)] if host in known else []
+        if host in clouds:
+            segs.append((clouds[host], None))
+        info = enriched.get(host) or {}
+        if info.get("asn"):
+            segs.append((f"AS{info['asn']}", f"https://bgp.he.net/AS{info['asn']}"))
+        if info.get("name"):
+            segs.append((info["name"], None))
+        if info.get("prefix"):
+            segs.append((info["prefix"], f"https://bgp.he.net/net/{info['prefix']}"))
+        if info.get("rpki"):
+            segs.append((f"RPKI {info['rpki']}", None))
+        place = ", ".join(y for y in (info.get("city"), info.get("country")) if y)
+        if place:
+            segs.append((place, None))
+        if info.get("ptr"):
+            segs.append((info["ptr"], None))
+        return segs
+
+    def bits_for(host):
+        return " · ".join(text for text, _ in segments_for(host))
 
     def named(host):
-        return f"{host}  {known[host]}" if host in known else host
+        bits = bits_for(host)
+        return f"{host}  {bits}" if bits else host
+
+    def named_markup(host):
+        """Pango markup: the address, AS and prefix link out; the rest is text."""
+        def cell(text, link):
+            if link:
+                return f'<a href="{link}">{esc(text)}</a>'
+            if text in ("RPKI invalid", "Tor exit node"):
+                return f'<span foreground="#f0a35e">{esc(text)}</span>'
+            return esc(text)
+        url = bgp_url(host)
+        head = f'<a href="{url}">{esc(host)}</a>' if url else esc(host)
+        body = " · ".join(cell(text, link) for text, link in segments_for(host))
+        return f"{head}  {body}" if body else head
     physical = {n for f in frames[-1:] for i in f["ifaces"] for n in [i["name"]]
                 if os.path.exists(f"/sys/class/net/{n}/device")}
     down, up, total_down, total_up, last = [], [], 0, 0, None
@@ -248,12 +366,19 @@ def pages(data, change):
     sockets = [(f["ts_ms"] / 1000, f["sockets_total"]) for f in frames]
 
     tiles = Gtk.Box(spacing=12, homogeneous=True)
-    for caption, value in (("Downloaded", size(total_down)), ("Uploaded", size(total_up)),
-                           ("Sockets now", data["socket_count"]), ("Listening", len(listening)),
-                           ("Notices", len(notices))):
+    for caption, value, target in (
+            ("Downloaded", size(total_down), None), ("Uploaded", size(total_up), None),
+            ("Sockets now", data["socket_count"], "Network"),
+            ("Listening", len(listening), "Network"), ("Notices", len(notices), "Events")):
         tile = Gtk.Box(orientation=1, css_classes=["card", "pad"])
         tile.append(Gtk.Label(label=str(value), css_classes=["title-1"]))
         tile.append(Gtk.Label(label=caption, css_classes=["dim-label"]))
+        if target:
+            gesture = Gtk.GestureClick()
+            gesture.connect("pressed", lambda *_t, t=target: navigate(t))
+            tile.add_controller(gesture)
+            tile.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+            tile.set_tooltip_text(f"Open the {target} tab")
         tiles.append(tile)
 
     speed = chart([("Download", DOWN, down), ("Upload", UP, up)], lambda v: size(v) + "/s",
@@ -263,8 +388,13 @@ def pages(data, change):
         states = states[:5] + [("other", sum(n for _, n in states[5:]))]
     hosts = Counter(c["remote"].rsplit(":", 1)[0] for c in conns if c["remote"])
     pair = Gtk.Box(spacing=14, homogeneous=True)
-    pair.append(card("Sockets by state", donut(states)))
-    pair.append(card("Top destinations now", bars([(named(owners.host_of(h)), n) for h, n in hosts.most_common(8)], UP)))
+    pair.append(card("Sockets by state", donut(states, pick_text)))
+    top = []
+    for host, count in hosts.most_common(8):
+        address = owners.host_of(host)
+        top.append((named(address), count, named_markup(address),
+                    (lambda a=address: pick_text(a))))
+    pair.append(card("Top destinations now", bars(top, UP)))
     yield "Overview", "view-grid-symbolic", column(
         tiles, card("Speed (download teal, upload violet, amber lines are notices)", speed),
         card("Sockets over time", chart([("Sockets", BLUE, sockets)], lambda v: f"{v:.0f}", 130)), pair)
@@ -274,7 +404,13 @@ def pages(data, change):
         points = seen["points"]
         title = (f"{name}: {points[-1][1]} open at last sighting, peak {max(v for _, v in points)}, "
                  f"{len(seen['remotes'])} destinations")
-        cards.append(card(title, chart([(name, PALETTE[i % 5], points)], lambda v: f"{v:.0f}", 60, labels=False)))
+        program_card = card(title, chart([(name, PALETTE[i % 5], points)], lambda v: f"{v:.0f}", 60, labels=False))
+        gesture = Gtk.GestureClick()
+        gesture.connect("pressed", lambda *_g, _n, n=name: navigate(f"program:{n}"))
+        program_card.add_controller(gesture)
+        program_card.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+        program_card.set_tooltip_text("Click to show only this program")
+        cards.append(program_card)
     yield "Programs", "application-x-executable-symbolic", column(*cards)
 
     def exe_of(pid):
@@ -297,17 +433,31 @@ def pages(data, change):
         elif c["process"] and not private:
             ports[-1].add_suffix(expect_button(change, c["process"], "--kind", "new_listener",
                                                "--exe", exe_of(c["pid"])))
+        try:
+            port = int(c["local"].rsplit(":", 1)[-1])
+        except ValueError:
+            port = 0
+        if url := port_url(port):
+            ports[-1].add_suffix(uri_button(url, f"Port {port} on IANA"))
     def named_remote(c):
         if not c["remote"]:
             return "no remote"
-        owner = known.get(owners.host_of(c["remote"]))
-        return f"{c['remote']}  {owner}" if owner else c["remote"]
+        bits = bits_for(owners.host_of(c["remote"]))
+        return f"{c['remote']}  {bits}" if bits else c["remote"]
 
     cut = data["socket_count"] - len(conns)
-    every = [row(c["process"] or "Unknown program",
-                 f"{c['protocol']}  {c['local']} → {named_remote(c)}", (c["state"], "dim-label"))
-             for c in conns]
+    every = []
+    for c in conns:
+        item = row(c["process"] or "Unknown program",
+                   f"{c['protocol']}  {c['local']} → {named_remote(c)}", (c["state"], "dim-label"))
+        for endpoint in (c["remote"], c["local"]):
+            if endpoint:
+                address = owners.host_of(endpoint)
+                if url := bgp_url(address):
+                    item.add_suffix(uri_button(url, f"Open {address} on bgp.he.net"))
+        every.append(item)
     search = Gtk.SearchEntry(placeholder_text="Filter by program, address or state")
+    controls["search"] = search
 
     def on_search(entry):
         needle = entry.get_text().lower()
@@ -323,13 +473,23 @@ def pages(data, change):
         widget = row(item["title"], when, (item["severity"], "dim-label" if item["severity"] == "info" else "warning"), True)
         widget.add_row(row(item["explanation"]))
         for e in item.get("evidence", []):
-            widget.add_row(row(str(e["value"]), e["label"]))
+            value = str(e["value"])
+            evidence = row(value, e["label"])
+            if host := evidence_host(value):
+                if url := bgp_url(host):
+                    evidence.add_suffix(uri_button(url, f"Open {host} on bgp.he.net"))
+            widget.add_row(evidence)
         return widget
     anomalies = []
     for a in data["anomalies"]:
         anomalies.append(detail(a))
         anomalies[-1].add_suffix(expect_button(change, a["process"], "--kind", a["kind"],
                                                "--exe", exes.get(a["pid"], "")))
+        if a.get("process"):
+            info = Gtk.Button(icon_name="dialog-information-symbolic", valign=Gtk.Align.CENTER,
+                              tooltip_text=f"Explain {a['process']}", css_classes=["flat"])
+            info.connect("clicked", lambda _b, p=a["process"]: explain(p))
+            anomalies[-1].add_suffix(info)
     marked = []
     for rule in data["expected"]:
         marked.append(row(rule["program"], f"{rule['kind'] or 'everything'}  {rule['exe'] or ''}"))
@@ -357,6 +517,18 @@ class Window(Adw.ApplicationWindow):
         self.all = Gtk.Button(label="Show all programs")
         self.all.connect("clicked", lambda *_: self.show_program(None))
         header.pack_start(self.all)
+        self.enrich = Gtk.ToggleButton(
+            icon_name="network-server-symbolic",
+            tooltip_text="Look up who is behind each destination "
+                         "(ipctl.io, cached for a week)")
+        self.enrich.set_active(lookup.enrich_enabled())
+        self.enrich.connect("toggled", self.on_enrich)
+        header.pack_end(self.enrich)
+        self.auto = Gtk.ToggleButton(icon_name="media-playlist-repeat-symbolic",
+                                     tooltip_text="Refresh every 30 seconds")
+        self.auto.connect("toggled", self.on_auto)
+        header.pack_end(self.auto)
+        self._auto_id = 0
         refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh")
         refresh.connect("clicked", lambda *_: self.reload())
         header.pack_end(refresh)
@@ -371,6 +543,52 @@ class Window(Adw.ApplicationWindow):
         self.set_title(f"NetLens report: {program}" if program else "NetLens report")
         self.all.set_visible(bool(program))
         self.reload()
+
+    def navigate(self, target):
+        if target.startswith("program:"):
+            self.show_program(target.split(":", 1)[1])
+        elif self.stack.get_child_by_name(target):
+            self.stack.set_visible_child_name(target)
+
+    def on_enrich(self, button):
+        lookup.set_enrich_enabled(button.get_active())
+        self.reload()
+
+    def on_auto(self, button):
+        if button.get_active():
+            self._auto_id = GLib.timeout_add_seconds(30, self._auto_tick)
+        elif self._auto_id:
+            GLib.source_remove(self._auto_id)
+            self._auto_id = 0
+
+    def _auto_tick(self):
+        self.reload()
+        return True
+
+    def explain(self, process):
+        def work():
+            try:
+                out = subprocess.check_output(
+                    [BIN, "--log-level", "off", "explain", "--process", process, "--json"],
+                    timeout=60)
+                result = json.loads(out)["data"]
+            except Exception as error:
+                result = error
+            GLib.idle_add(self.show_explain, process, result)
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_explain(self, process, result):
+        if isinstance(result, Exception):
+            dialog = Adw.MessageDialog(transient_for=self, heading="NetLens could not explain",
+                                       body=esc(str(result)))
+        else:
+            parts = [result.get("summary", "")]
+            parts += [f"• {fact}" for fact in result.get("facts", [])[:8]]
+            parts += [f.get("summary", "") for f in result.get("findings", [])[:5]]
+            dialog = Adw.MessageDialog(transient_for=self, heading=f"Explain: {process}",
+                                       body=esc("\n\n".join(p for p in parts if p)))
+        dialog.add_response("ok", "OK")
+        dialog.present()
 
     def change(self, action, program, *options):
         try:
@@ -393,7 +611,7 @@ class Window(Adw.ApplicationWindow):
 
         def work():
             try:
-                result = load(minutes)
+                result = load(minutes, self.enrich.get_active())
             except Exception as error:  # anything else would leave the window blank
                 result = error
             GLib.idle_add(self.show_data, ticket, result)
@@ -410,7 +628,7 @@ class Window(Adw.ApplicationWindow):
             return
         if self.program:
             result = only(result, self.program)
-        for name, icon, page in pages(result, self.change):
+        for name, icon, page in pages(result, self.change, self.navigate, self.explain):
             self.stack.add_titled_with_icon(page, name, name, icon)
         if current and self.stack.get_child_by_name(current):
             self.stack.set_visible_child_name(current)
@@ -430,7 +648,7 @@ def app_id():
     launch, so it must not be the one that receives it.
     """
     build = hashlib.sha256()
-    for path in (__file__, owners.__file__):
+    for path in (__file__, owners.__file__, lookup.__file__, providers.__file__):
         with open(path, "rb") as source:
             build.update(source.read())
     return f"io.github.teycir.NetLensReport.v{build.hexdigest()[:8]}"

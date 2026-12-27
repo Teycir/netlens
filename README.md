@@ -42,6 +42,7 @@ No packet capture. No payloads. No configuration changes. Just clear answers abo
 ## 📑 Table of Contents
 
 - [Overview](#-overview)
+- [What Makes NetLens Different](#what-makes-netlens-different)
 - [Features](#-features)
 - [Terminal Preview](#️-terminal-preview)
 - [Quick Start](#-quick-start)
@@ -81,6 +82,17 @@ NetLens does not guess. When a socket cannot be attributed to one process, it sa
 | Failures | Persistence and read errors are exposed in status, heartbeat, and data-source caveats |
 | Privacy | No payloads, no packet capture, no DNS capture, no TLS inspection, no network changes |
 | Redaction | `export --redact` replaces endpoints and URLs with `redacted:<class>` (best-effort) |
+
+### What Makes NetLens Different
+
+Most network tools fall into two camps: packet analyzers (tcpdump, Wireshark) that see payloads but need root and produce floods of data, or dashboards (ntopng, bandwhich) that show traffic but can't tell you *why* something is unusual. NetLens is neither:
+
+- **It answers questions, not just shows traffic.** `netlens diagnose` returns observations, candidate explanations, limitations, and suggested checks — and explicitly refuses to claim a confirmed cause it can't prove. `investigate`, `explain`, `compare`, `timeline`, and `report` turn raw sockets into an incident narrative with evidence attached.
+- **It learns what's normal.** Baselines track each process's known destinations, ports, active hours, and socket peaks. Deviations — a new destination, a new listener, a connection burst — become events with evidence, so attention goes to change instead of noise.
+- **It is honest about uncertainty.** Sockets shared between processes are marked `ambiguous` with bounded owner candidates, never silently attributed. PID reuse is handled with start-time identity. Missing history and read errors are surfaced as caveats, not hidden.
+- **It is built for agents as a first-class citizen.** Every command returns one JSON envelope with a stable `schema_version` and published JSON Schemas, exit codes an agent can branch on, and a full MCP server (`netlens mcp`) exposing every read-only feature over stdio. An AI assistant can ask "what is chrome talking to?" and get a structured, self-describing answer.
+- **It enriches without phoning home.** Owner names come from a database *you* download; provider labels (AWS/GCP/Cloudflare/Tor) come from cached public prefix lists; the optional online lookup is off by default, weekly-cached, and touches nothing but the address being looked up. There are no accounts, no telemetry, no API keys.
+- **It is safe to leave running.** Pure `/proc` reads — no packet capture, no payloads, no firewall or interface changes, owner-only state files with strict size caps, and a single-writer lock. Queries never mutate state.
 
 ---
 
@@ -221,7 +233,9 @@ netlens alerts
 
 #### Destination owners
 
-The report can show who owns a public address, from a database you download yourself. NetLens never looks addresses up over the network. Get `ip2asn-combined.tsv.gz` from [iptoasn.com](https://iptoasn.com/) and put it in `~/.local/share/netlens/`.
+The report can show who owns a public address, from a database you download yourself. Get `ip2asn-combined.tsv.gz` from [iptoasn.com](https://iptoasn.com/) and put it in `~/.local/share/netlens/`. Lookups are local.
+
+Destination addresses link to their [bgp.he.net](https://bgp.he.net) page. Provider labels — AWS region and service, GCP region, DigitalOcean city, Cloudflare, Tor exit node — come from public prefix lists cached in `~/.local/share/netlens/providers/`, and the AS number, prefix and RPKI status in enriched results are shown alongside. Well-known listening ports link to the IANA service-names database, IPs inside event evidence get an open button, program cards filter the report to that program, the tiles and socket-state legend jump to the relevant tab, top-destination counts filter to that address, anomaly rows can be explained in a dialog (`netlens explain`), and a header toggle refreshes every 30 seconds. A header toggle can also enrich destinations online through the free [ipctl.io](https://ipctl.io) API (ASN, prefix, company, city, reverse DNS, RPKI). It is off by default, each address is fetched at most once a week, and answers are cached in `~/.local/share/netlens/lookups.json`.
 
 Click a program in the panel to open the report filtered to it.
 
