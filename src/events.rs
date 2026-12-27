@@ -25,6 +25,9 @@ const SPIKE_COOLDOWN_MS: i64 = 30_000;
 const BEHAVIOR_DELTA_MIN: i32 = 3;
 /// New remote endpoints in one sample that qualify as a behaviour change.
 const NEW_REMOTES_MIN: usize = 3;
+/// One page load shifts a browser's connections over several samples. Further
+/// changes by the same process within this window are logged as info.
+const BEHAVIOR_REPEAT_MS: i64 = 60_000;
 
 #[derive(Default)]
 struct FailStreak {
@@ -51,6 +54,8 @@ pub struct Detector {
     streaks: HashMap<(Option<u32>, u64, String), FailStreak>,
     ifaces: HashMap<String, IfaceBaseline>,
     interval_ms: u64,
+    /// When each process last got a connection-change notice.
+    behavior_notices: HashMap<ProcKey, i64>,
 }
 
 impl Detector {
@@ -315,6 +320,9 @@ impl Detector {
     fn detect_behavior_change(&mut self, prev: &Frame, cur: &Frame, out: &mut Vec<Event>) {
         let prev_map: HashMap<ProcKey, &ProcFrame> =
             prev.procs.iter().map(|p| (p.key(), p)).collect();
+        // Also drops entries from before a backwards clock step.
+        self.behavior_notices
+            .retain(|_, at| (0..BEHAVIOR_REPEAT_MS).contains(&cur.ts_ms.saturating_sub(*at)));
         for p in &cur.procs {
             let Some(old) = prev_map.get(&p.key()) else {
                 continue;
@@ -335,11 +343,18 @@ impl Detector {
             let mut sample: Vec<&str> = new_remotes.iter().map(|r| r.as_str()).collect();
             sample.sort_unstable();
             sample.truncate(3);
+            let repeat = self.behavior_notices.contains_key(&p.key());
+            let severity = if repeat {
+                Severity::Info
+            } else {
+                self.behavior_notices.insert(p.key(), cur.ts_ms);
+                Severity::Notice
+            };
             out.push(Event {
                 ts_ms: cur.ts_ms,
                 ts: iso_utc_from_ms(cur.ts_ms),
                 kind: "connection_behavior_change".into(),
-                severity: Severity::Notice,
+                severity,
                 pid: Some(p.pid),
                 start_time_ticks: Some(p.start_time_ticks),
                 process: Some(p.name.clone()),

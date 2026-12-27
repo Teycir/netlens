@@ -15,6 +15,8 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 - The default per-file cap (`--max-bytes`) is 16 MiB, up from 8 MiB, so an hour of history fits on a busy desktop.
 - Lookups to a resolver on this host no longer count as destinations in `anomalies`.
 - A process that often reaches new destinations, such as a browser, gets `info` or `notice` findings with `low` confidence for them.
+- A process gets at most one `connection_behavior_change` notice per minute; its further changes in that minute are logged as `info`.
+- `Cargo.toml` declares `rust-version = "1.89"`, so an older toolchain says why it cannot build.
 
 **Added**
 - A temporary-port UDP socket that stays open for `--udp-hold-s` (30 s) raises `new_listener`.

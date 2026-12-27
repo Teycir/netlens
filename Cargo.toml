@@ -2,6 +2,7 @@
 name = "netlens"
 version = "0.10.3"
 edition = "2024"
+rust-version = "1.89"
 description = "Agent-friendly Linux network TUI: understandable, read-only-queryable network activity"
 license = "MIT"
 
