@@ -184,9 +184,9 @@ On GNOME 46 the widget is a Shell panel. After installing, restart GNOME Shell (
 
 #### Stop and start
 
-Tap one Alt key twice quickly (less than 0.4 s apart) to stop the widget, and do the same to start it. That means two taps in a row, not both Alt keys pressed together. The "Stop widget" button stops it too. Stopping hides the widget and ends its polling; the collector keeps recording. A stopped widget starts again at your next login.
+Tap one Alt key twice quickly (less than 0.4 s apart) to stop the widget, and do the same to start it. That means the same key, twice in a row, not both Alt keys pressed together. The "Stop widget" button stops it too. Stopping hides the widget and ends its polling; the collector keeps recording. A stopped widget starts again at your next login.
 
-To see the double tap from any window, `widget/gnome/alt_tap.py` reads X11 raw key events, including those for other keys. It uses only key codes and timing, stores nothing, and prints only when Alt is tapped twice. It does not run on the lock screen. It needs X11, so it will not see keys typed into Wayland windows.
+To see the double tap from any window, `widget/gnome/alt_tap.py` reads X11 raw key events, including those for other keys. It uses only key codes and timing, stores nothing, and prints only when Alt is tapped twice. It does not run on the lock screen. It needs X11: in a Wayland session it exits, and the Stop button is disabled.
 
 #### Report window
 

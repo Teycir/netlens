@@ -49,6 +49,8 @@ echo "Installed. The collector is running and the widget starts at your next log
 # On GNOME 46 the styled panel replaces the indicator widget at login.
 if gnome-shell --version 2>/dev/null | grep -q ' 46\.'; then
     ext="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/netlens@teycir"
+    python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_foreign("cairo")' 2>/dev/null ||
+        echo "\"Open full report\" also needs: sudo apt install gir1.2-gtk-4.0 gir1.2-adw-1 python3-gi-cairo" >&2
     mkdir -p "$(dirname "$ext")"
     ln -sfn "$here/gnome" "$ext"
     python3 - <<'PY'

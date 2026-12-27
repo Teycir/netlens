@@ -9,7 +9,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -25,6 +25,12 @@ jobs:
 
       - name: Test
         run: cargo test --all-targets
+
+      - name: Widget checks
+        run: |
+          python3 -B -m unittest discover -s widget/tests -v
+          bash -n widget/install.sh
+          node --check --input-type=module < widget/gnome/extension.js
 
       - name: Release build
         run: cargo build --release

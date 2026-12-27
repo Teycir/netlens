@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Print "toggle" each time Alt is tapped twice on its own (X11 only).
+"""Print "toggle" each time one Alt key is tapped twice on its own (X11 only).
 
 XInput2 raw events arrive whichever window has the focus. Only key codes and
 timestamps are looked at, nothing is stored or logged, and the only output is
 the word "toggle". Exits when the reader of stdout goes away.
 """
 import ctypes
+import os
 import select
 import sys
 from ctypes import POINTER, byref, c_char, c_char_p, c_int, c_long, c_ubyte, c_uint, c_ulong, c_void_p
@@ -23,24 +24,24 @@ class DoubleTap:
         self.reset()
 
     def reset(self):
-        self.down = None    # when the current clean Alt press began
-        self.tapped = None  # when the last clean tap ended
+        self.down = None    # (key, time) of the current clean Alt press
+        self.tapped = None  # (key, time) when the last clean tap ended
 
-    def press(self, time):
-        self.down = time
+    def press(self, key, time):
+        self.down = (key, time)
 
-    def release(self, time):
-        """True when this release completes a double tap."""
-        down, self.down = self.down, None
-        if down is None:  # X can deliver a raw release twice
+    def release(self, key, time):
+        """True when this release completes a double tap of one key."""
+        if self.down is None or self.down[0] != key:  # X can deliver a release twice
             return False
+        down, self.down = self.down[1], None
         if time - down > MAX_HOLD_MS:
             self.tapped = None
             return False
-        if self.tapped is not None and down - self.tapped <= MAX_GAP_MS:
+        if self.tapped and self.tapped[0] == key and down - self.tapped[1] <= MAX_GAP_MS:
             self.tapped = None
             return True
-        self.tapped = time
+        self.tapped = (key, time)
         return False
 
 
@@ -74,6 +75,9 @@ def load(name, signatures):
 
 
 def main():
+    # XWayland would connect, but never sees keys typed into Wayland windows.
+    if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        sys.exit("alt_tap: not available in a Wayland session")
     x11 = load("libX11.so.6", [
         ("XOpenDisplay", c_void_p, [c_char_p]),
         ("XDefaultRootWindow", c_ulong, [c_void_p]),
@@ -121,9 +125,9 @@ def main():
             kind, code, time = cookie.evtype, raw.detail, raw.time
             x11.XFreeEventData(display, byref(cookie))
             if kind == RAW_KEY_PRESS and code in alts and only_key_down(code):
-                taps.press(time)
+                taps.press(code, time)
             elif kind == RAW_KEY_RELEASE:
-                if code in alts and taps.release(time):
+                if code in alts and taps.release(code, time):
                     print("toggle", flush=True)
             else:
                 taps.reset()

@@ -6,8 +6,10 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 
 **Added**
 - A GNOME top-bar widget with live speeds and a summary menu, and `widget/install.sh` to start it and the collector at login.
-- On the GNOME 46 panel, a "Stop widget" button, and a quick double tap of one Alt key (not both keys together) that stops and starts the widget.
+- On the GNOME 46 panel, a "Stop widget" button, and a quick double tap of one Alt key (not both keys together) that stops and starts the widget (X11 only).
 - "Open full report" opens a window with charts for speed, sockets, programs, destinations, listening ports and events.
+- A temporary-port UDP socket that stays open for `--udp-hold-s` (30 s) raises `new_listener`.
+- `connections` rows carry `accepted`, and a restarted collector still knows its accepted connections.
 
 **Security**
 - A process whose name is not valid UTF-8 is no longer dropped from attribution, which had hidden it from baselines and anomalies.
@@ -25,10 +27,6 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 - MCP results are at most 50,000 bytes: the server lowers `limit` and says so. `netlens_export` takes `limit` (default 50) and returns compact JSON.
 - An MCP tool rejects an argument it does not take instead of ignoring it.
 - The `netlens` skill gives the right CLI flags for `export` and explains history retention and result size.
-
-**Added**
-- A temporary-port UDP socket that stays open for `--udp-hold-s` (30 s) raises `new_listener`.
-- `connections` rows carry `accepted`, and a restarted collector still knows its accepted connections.
 
 **Fixed**
 - `timeline` keeps the newest entries when there are more than `limit`; it kept the oldest.

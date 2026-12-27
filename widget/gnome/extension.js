@@ -13,6 +13,7 @@ const BIN = GLib.build_filenamev([GLib.get_home_dir(), '.local/bin/netlens']);
 const DOWN = [0.36, 0.86, 0.80];
 const UP = [0.69, 0.58, 0.98];
 const SAMPLES = 60;
+const QUERY_TIMEOUT_S = 8;
 
 // Outlives disable()/enable(), so a stopped widget stays stopped after a screen lock.
 let stopped = false;
@@ -33,10 +34,21 @@ const rate = v => v < 1000 * 1024
 async function query(...args) {
     const proc = Gio.Subprocess.new([BIN, '--log-level', 'off', ...args, '--json'],
         Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
-    const [out] = await proc.communicate_utf8_async(null, null);
-    if (!proc.get_successful())
-        throw new Error(`netlens ${args[0]} failed`);
-    return JSON.parse(out).data;
+    // A hung netlens must not pile up processes.
+    let timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, QUERY_TIMEOUT_S, () => {
+        timer = 0;
+        proc.force_exit();
+        return GLib.SOURCE_REMOVE;
+    });
+    try {
+        const [out] = await proc.communicate_utf8_async(null, null);
+        if (!proc.get_successful())
+            throw new Error(`netlens ${args[0]} failed`);
+        return JSON.parse(out).data;
+    } finally {
+        if (timer)
+            GLib.source_remove(timer);
+    }
 }
 
 // Received and sent bytes on physical interfaces only.
@@ -175,7 +187,7 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
         this._start = button('Start monitoring', () => this._spawn(['systemctl', '--user', 'start', 'netlens']));
         this._start.hide();
         card.add_child(box('netlens-tiles', [this._start, button('Open full report', () => {
-            this._spawn(['python3', `${this._path}/report.py`]);
+            this._openReport();
             this.menu.close();
         })]));
         this._stop = button('Stop widget', () => this.setStopped(true));
@@ -191,6 +203,21 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
     _spawn(argv) {
         try {
             Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
+        } catch (e) {
+            console.error(`NetLens: ${e.message}`);
+        }
+    }
+
+    // A window that cannot start would otherwise fail without a word.
+    async _openReport() {
+        try {
+            const proc = Gio.Subprocess.new(['python3', `${this._path}/report.py`],
+                Gio.SubprocessFlags.STDERR_PIPE);
+            const [, errors] = await proc.communicate_utf8_async(null, null);
+            if (proc.get_if_exited() && proc.get_exit_status() !== 0) {
+                Main.notify('NetLens could not open the report',
+                    errors?.trim().split('\n').pop() || 'No error message.');
+            }
         } catch (e) {
             console.error(`NetLens: ${e.message}`);
         }
@@ -237,6 +264,9 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
     }
 
     async _refresh() {
+        if (this._refreshing)
+            return;
+        this._refreshing = true;
         try {
             const [status, procs, notices] = await Promise.all([
                 query('status'),
@@ -250,6 +280,8 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
                 this._state.text = "Can't read NetLens";
                 this._dot.style_class = 'netlens-warn';
             }
+        } finally {
+            this._refreshing = false;
         }
     }
 
