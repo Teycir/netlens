@@ -61,7 +61,7 @@ No packet capture. No payloads. No configuration changes. Just clear answers abo
 
 ## 🔎 Overview
 
-**NetLens** shows which processes on a Linux machine have network sockets, which endpoints they talk to, and how that activity changes over time. It reads only `/proc` and `/proc/net`.
+**NetLens** shows which processes on a Linux machine have network sockets, which endpoints they talk to, and how that activity changes over time. It reads `/proc`, plus `/etc/passwd` for user names.
 
 It is built for two kinds of users:
 
@@ -90,7 +90,7 @@ NetLens does not guess. When a socket cannot be attributed to one process, it sa
 - 🧭 **Attribution confidence** — `attributed`, `unattributed`, or `ambiguous`, with counts and caveats next to results.
 - 🕰️ **Bounded history** — optional collector writes compact frames to `history.jsonl` and events to `events.jsonl`.
 - ⚡ **Explainable events** — repeated connection failures, traffic spikes, new process activity, behaviour changes. Every event carries its evidence.
-- 📈 **Baselines and anomalies** — per-process known destinations, ports, active hours, socket peaks, and deviations such as new destinations, new ports, connection bursts, new listeners, and destination churn.
+- 📈 **Baselines and anomalies** — per-process known destinations, ports, active hours, socket peaks, and deviations such as new destinations, new ports, connection bursts, new listeners, and destination churn. A UDP socket held open on a temporary port counts as a listener, lookups to a local resolver are ignored, and a process that often reaches new destinations is ranked lower for them.
 - 🧩 **Investigation and comparison** — `investigate` combines identity, baseline, anomalies, events, limits, and suggested checks for one process. `compare` shows what changed between two adjacent windows. `timeline` reconstructs a bounded incident timeline from stored history.
 - 🗣️ **Explanations, traces, and reports** — `explain` gives a plain-language evidence summary for one process, `trace` follows its parent chain across the window, and `report` exports a shareable incident bundle in JSON or Markdown with redaction.
 - 🕸️ **Deep attribution and graph** — optional parent PID, UID/user, executable path and fingerprint, network namespace, and container ID. `network-graph` maps relationships including `container` nodes; `process-history` lists first/last seen, destinations, listener counts, and identity changes.
@@ -122,7 +122,7 @@ $ netlens diagnose --topic connectivity --process firefox
 ### Requirements
 
 - Linux
-- Rust toolchain (edition 2024)
+- Rust 1.89 or newer (edition 2024)
 
 ### Build from source
 
@@ -132,6 +132,7 @@ cd netlens
 
 cargo build --release        # target/release/netlens
 cargo test --all-targets     # unit + CLI integration + schema tests
+cargo install --path .       # optional: puts `netlens` on your PATH
 ```
 
 ### Run read-only queries
@@ -190,7 +191,7 @@ See [`docs/logging.md`](docs/logging.md) for levels, fields, and privacy notes.
 | `connections` | no | `--process`, `--state`, `--protocol` filters; `--limit` |
 | `events` | no | Derived from stored events or replayed from history frames |
 | `baselines` | no | Per-process connection baselines from stored history |
-| `anomalies` | no | Evidence-backed deviations from per-process baselines |
+| `anomalies` | no | Evidence-backed deviations from per-process baselines in recent samples |
 | `investigate` | no | One process: identity, baseline, anomalies, related events, limits, suggested checks |
 | `compare` | no | Compare two adjacent windows: A from `--since-a` to `--since-b`, B from `--since-b` to now |
 | `timeline` | no | Bounded incident timeline from stored history: observations, new destinations, listener increases, identity changes |
@@ -209,8 +210,10 @@ All query commands accept `--json` and print **JSON to stdout, diagnostics to st
 
 ### Bounds
 
-- `--since`: duration suffix (`45s`, `10m`, `2h`, `1d`) or epoch seconds. Default window 600s, maximum 86,400s (24h); exceeding it is an error.
+- `--since`: duration suffix (`45s`, `10m`, `2h`, `1d`) or epoch seconds. Default window 600s (`timeline`: 1h), maximum 86,400s (24h); exceeding it is an error.
 - `--limit`: default 50, clamped to 1..500 for queries; export allows up to 5,000 frames and 2,000 events.
+- `anomalies`: judges every sample from the last 60 s (`--recent-s`), flags a temporary-port UDP socket held for 30 s (`--udp-hold-s`), and lists at most 8 findings of a kind per process.
+- `mcp`: a request line is capped at 1 MiB.
 - `compare`: requires `--since-a` greater than `--since-b` and both within the 24h maximum. Each change lists new destinations, new ports, and peak deltas. If either window is empty, it returns a warning and no changes.
 - `network-graph`: caps output at 2000 nodes and 4000 edges, 32 endpoints per process, and uses `--limit` for process identities (default 50, max 500).
 - `monitor` defaults: interval 2000 ms, retention 3600s, per-file cap 16 MiB. Valid bounds: interval 250 ms–1 h, retention 1–86400 s, cap 1 KiB–1 GiB.
@@ -238,10 +241,11 @@ It is labelled as connection activity everywhere it appears. Interface-level `rx
 | `1`–`4` | Tabs: Overview, Processes, Events, Help |
 | `Tab` / `Shift-Tab` | Cycle tabs |
 | `j` / `k` or arrows | Move selection |
-| `g` / `G` | Top / bottom |
+| `g` / `G` or `Home` / `End` | Top / bottom |
 | `Enter` | Process detail |
 | `f` | Cycle sort |
 | `/` | Filter (Enter apply, Esc cancel) |
+| `Esc` | Clear the filter and close process detail |
 | `r` | Reload events |
 | `space` / `p` | Pause / resume collection |
 | `e` | Export redacted bundle (asks `y`) |
@@ -303,13 +307,20 @@ See [`docs/agent-interface.md`](docs/agent-interface.md) for every command shape
                                               ├── Detector::observe(frame) ──▶ events.jsonl
                                               └── latest.json + monitor.json heartbeat
 
-query layer ── store reads ──▶ status / processes / connections / events / export / diagnose
-              (falls back to one live snapshot when no history exists; never writes)
+query ── store reads ──▶ status / processes / connections / events / export / diagnose
+intel, graph, report ──▶ baselines, anomalies, investigations, graph, traces, reports
+mcp ──▶ the same read-only queries as tools over stdio
+
+Queries never write state. Those that show current activity fall back to one live
+snapshot when the collector has no fresh one.
 ```
 
 | Module | Role |
 |---|---|
 | `collect` | `/proc` and `/proc/net` collectors, socket attribution, PID identity checks |
+| `deep` | Accumulates the optional deep attribution fields across history frames |
+| `endpoints` | Endpoint helpers shared by baselines, anomalies, comparisons, and graphs |
+| `selector` | Process selector parsing and matching (`name`, `pid`, `pid@start_time_ticks`) |
 | `logging` | Structured opt-in debug logs with levels, text/JSON, stderr or file |
 | `model` | Shared types, units, timestamps, JSON envelope |
 | `events` | Streaming heuristic detector; every event carries evidence |
@@ -317,6 +328,10 @@ query layer ── store reads ──▶ status / processes / connections / even
 | `monitor` | Collector loop; sole writer to the store |
 | `query` | Read-only query layer and redaction |
 | `diagnose` | Evidence-based observations, candidate explanations, limitations |
+| `intel` | Baselines, anomalies, `investigate`, `compare`, `explain`, `timeline` |
+| `graph` | `network-graph`, `process-history`, `trace` |
+| `report` | Incident reports in JSON and Markdown |
+| `mcp` | MCP server over stdio |
 | `tui` | ratatui + crossterm interface |
 
 The collector is the only writer and holds an advisory `monitor.lock`, so only one collector runs per state directory. Read-only queries never create the state directory.
@@ -329,7 +344,7 @@ NetLens is intentionally small in what it reads and stores:
 
 - **Never collected:** packet payloads, packet captures, DNS queries, TLS/application data.
 - **Never changed:** firewall, routing, interface, or network configuration.
-- **Stored only by `monitor` / `tui`:** compact history frames, derived events, latest snapshot, heartbeat, and redacted exports.
+- **Written to disk:** `monitor` and `tui` store compact history frames, derived events, the latest snapshot, and a heartbeat. Export and report files are written only when you ask (`--out`, or `e` in the TUI), and logs only with `--log-file`.
 - **Local protection:** the state directory is created with mode `0700`; state and export files are mode `0600`. The collector never follows symlinks or hard links inside it, and refuses to write to a directory owned by another user (so a root collector cannot write into your own state directory; give it a separate `NETLENS_STATE_DIR`).
 - **Redaction:** `export --redact` maps endpoints and URLs to `redacted:<class>` (`loopback`, `unspecified`, `private`, `link_local`, `multicast`, `public`, `hostname_or_unknown`). This is best-effort pattern matching, not a guarantee of anonymity. Review exports before sharing them.
 - **Unredacted export:** requires `--yes` because it contains remote addresses, ports, PIDs, and process names.
@@ -347,11 +362,11 @@ Read [`docs/privacy.md`](docs/privacy.md) for the full data-handling model.
 
 ## 🧪 Testing and Status
 
-**Version:** v0.10.3  
-**Tests:** 159 passing (134 unit, 21 CLI integration, 4 schema conformance)  
+**Version:** v0.10.3, with unreleased changes on `main` (see the [changelog](CHANGELOG.md))  
+**Tests:** 185 passing (159 unit, 22 CLI integration, 4 schema conformance)  
 **Checks:** `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 
-Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, timeline reconstruction, MCP protocol/tool handling, and log formatting/filtering.
+Covered behavior includes PID reuse, ambiguous sockets, stale snapshots, persistence error health, strict storage caps, crash recovery, JSONL redaction, JSON Schema conformance, concurrent collector/query use, retention sweeps, read-only state preservation, baseline/anomaly rules, investigate/compare outputs, deep attribution graph/history, container ID parsing and graph attribution, explain/trace/report outputs and redaction gating, timeline reconstruction, MCP protocol/tool handling, log formatting/filtering, non-UTF-8 process names, processes whose main thread has exited, damaged history bytes, malformed and oversized MCP input, and UDP clients and server shutdown.
 
 Not yet measured: CPU and memory benchmarks, high-process-count stress tests, and 24–72 hour stability runs. Treat v0.10.3 as a release candidate for local use and testing.
 
