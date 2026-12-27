@@ -8,7 +8,7 @@ use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// Maximum distinct remote endpoints kept per process (bounds output size).
@@ -156,11 +156,38 @@ fn netns_inum(link: &Path) -> Option<u64> {
     s.strip_prefix("net:[")?.strip_suffix(']')?.parse().ok()
 }
 
+/// Read a kernel or system text file. Process names and paths may hold any
+/// bytes, so one that is not UTF-8 must not make the whole file unreadable.
+fn read_proc_text(path: impl AsRef<Path>) -> std::io::Result<String> {
+    fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The `/proc` directory to read a process through. A process whose main
+/// thread has exited keeps its sockets, but loses its own `fd`, `ns` and `net`
+/// entries; they stay readable under one of its other threads.
+fn proc_dir(pid: u32) -> PathBuf {
+    let own = PathBuf::from(format!("/proc/{pid}"));
+    if fs::read_link(own.join("ns/net")).is_ok() {
+        return own;
+    }
+    let exited =
+        read_proc_text(own.join("stat")).is_ok_and(|stat| parse_state_stat(&stat) == Some('Z'));
+    if !exited {
+        return own;
+    }
+    fs::read_dir(own.join("task"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|thread| fs::read_link(thread.join("ns/net")).is_ok())
+        .unwrap_or(own)
+}
+
 /// Read one proc-net table through a process in the target namespace:
 /// `/proc/<pid>/net/<name>` shows that process's network namespace.
 fn read_net_table_via(pid: u32, name: &str) -> std::io::Result<Vec<RawSocket>> {
-    let path = format!("/proc/{pid}/net/{name}");
-    fs::read_to_string(&path).map(|s| parse_net_table(&s, name))
+    read_proc_text(proc_dir(pid).join("net").join(name)).map(|s| parse_net_table(&s, name))
 }
 
 const NET_TABLES: [&str; 4] = ["tcp", "tcp6", "udp", "udp6"];
@@ -169,7 +196,7 @@ const NET_TABLES: [&str; 4] = ["tcp", "tcp6", "udp", "udp6"];
 /// Guards table reads against PID reuse and namespace changes mid-scan.
 fn pid_in_netns(pid: u32, start_time_ticks: u64, ns: u64) -> bool {
     identity_unchanged(pid, start_time_ticks)
-        && fs::read_link(format!("/proc/{pid}/ns/net"))
+        && fs::read_link(proc_dir(pid).join("ns/net"))
             .ok()
             .and_then(|p| netns_inum(&p))
             == Some(ns)
@@ -237,7 +264,7 @@ pub fn parse_net_dev(content: &str) -> Vec<IfaceSample> {
 }
 
 pub fn read_ifaces() -> Vec<IfaceSample> {
-    fs::read_to_string("/proc/net/dev")
+    read_proc_text("/proc/net/dev")
         .map(|s| parse_net_dev(&s))
         .unwrap_or_default()
 }
@@ -278,10 +305,15 @@ pub fn parse_start_time_stat(stat: &str) -> Option<u64> {
 }
 
 pub(crate) fn process_start_time(pid: u32) -> u64 {
-    fs::read_to_string(format!("/proc/{pid}/stat"))
+    read_proc_text(format!("/proc/{pid}/stat"))
         .ok()
         .and_then(|s| parse_start_time_stat(&s))
         .unwrap_or(0)
+}
+
+/// Parse field 3 (state) from `/proc/<pid>/stat`.
+fn parse_state_stat(stat: &str) -> Option<char> {
+    stat[stat.rfind(')')? + 1..].trim_start().chars().next()
 }
 
 /// Parse field 4 (ppid) from `/proc/<pid>/stat`.
@@ -308,7 +340,7 @@ fn truncate_chars(s: &str, max: usize) -> String {
 }
 
 fn read_passwd_users() -> HashMap<u32, String> {
-    fs::read_to_string("/etc/passwd")
+    read_proc_text("/etc/passwd")
         .map(|content| {
             content
                 .lines()
@@ -410,27 +442,27 @@ fn container_id_from_cgroup(text: &str) -> Option<String> {
 }
 
 fn deep_proc(pid: u32, expected_start: u64, users: &HashMap<u32, String>) -> DeepProc {
-    let base = format!("/proc/{pid}");
-    let stat = fs::read_to_string(format!("{base}/stat")).ok();
+    let base = proc_dir(pid);
+    let stat = read_proc_text(base.join("stat")).ok();
     let ppid = stat.as_deref().and_then(parse_ppid_stat);
-    let uid = fs::read_to_string(format!("{base}/status"))
+    let uid = read_proc_text(base.join("status"))
         .ok()
         .and_then(|s| parse_uid_status(&s))
         .or_else(|| fs::metadata(&base).ok().map(|m| m.uid()));
     let user = uid.and_then(|u| users.get(&u).cloned());
-    let exe_path = fs::read_link(format!("{base}/exe")).ok();
+    let exe_path = fs::read_link(base.join("exe")).ok();
     let exe = exe_path
         .as_ref()
         .map(|p| clean_text(truncate_chars(&p.to_string_lossy(), MAX_EXE_PATH_CHARS)));
     // Both follow the kernel's link to the running image, never its path text.
-    let running = format!("{base}/exe");
+    let running = base.join("exe");
     let meta = fs::metadata(&running).ok();
     let exe_hash = executable_hash(Path::new(&running));
     let (exe_inode, exe_device) = meta.map_or((None, None), |m| (Some(m.ino()), Some(m.dev())));
-    let net_ns = fs::read_link(format!("{base}/ns/net"))
+    let net_ns = fs::read_link(base.join("ns/net"))
         .ok()
         .map(|p| truncate_chars(&p.to_string_lossy(), 64));
-    let container_id = fs::read_to_string(format!("{base}/cgroup"))
+    let container_id = read_proc_text(base.join("cgroup"))
         .ok()
         .and_then(|s| container_id_from_cgroup(&s));
     if expected_start != 0 && process_start_time(pid) != expected_start {
@@ -507,8 +539,8 @@ fn scan_fds_capped(euid: u32, max_pids: usize) -> FdScan {
             scan.pids_permission_denied += 1;
             continue;
         }
-        let fd_dir = format!("/proc/{pid}/fd");
-        let Ok(fds) = fs::read_dir(&fd_dir) else {
+        let dir = proc_dir(pid);
+        let Ok(fds) = fs::read_dir(dir.join("fd")) else {
             scan.pids_permission_denied += 1;
             continue;
         };
@@ -521,7 +553,7 @@ fn scan_fds_capped(euid: u32, max_pids: usize) -> FdScan {
         };
         // Socket inodes are only unique within a network namespace; record the
         // namespace so fd ownership cannot leak across namespaces.
-        let Some(netns) = fs::read_link(format!("/proc/{pid}/ns/net"))
+        let Some(netns) = fs::read_link(dir.join("ns/net"))
             .ok()
             .and_then(|p| netns_inum(&p))
         else {
@@ -662,7 +694,7 @@ impl Default for Sampler {
 impl Sampler {
     /// Sampler using this host's temporary port range.
     pub fn new() -> Self {
-        let range = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range");
+        let range = read_proc_text("/proc/sys/net/ipv4/ip_local_port_range");
         Self {
             ephemeral: port_range_or_default(range),
             ..Self::default()
@@ -985,7 +1017,7 @@ fn build_snapshot(
 
 /// Read NetLens' own RSS and CPU ticks from `/proc/self`.
 pub fn self_usage() -> SelfUsage {
-    let rss_kib = fs::read_to_string("/proc/self/statm")
+    let rss_kib = read_proc_text("/proc/self/statm")
         .ok()
         .and_then(|s| {
             s.split_whitespace()
@@ -993,7 +1025,7 @@ pub fn self_usage() -> SelfUsage {
                 .and_then(|v| v.parse::<u64>().ok())
         })
         .map(|pages| pages * 4);
-    let (u, s) = fs::read_to_string("/proc/self/stat")
+    let (u, s) = read_proc_text("/proc/self/stat")
         .ok()
         .and_then(|stat| {
             // comm may contain spaces/parens; fields after the last ')' are stable.
@@ -1746,5 +1778,86 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(data.evaluated_processes, 1);
         assert!(data.anomalies.is_empty(), "{:?}", data.anomalies);
+    }
+
+    #[test]
+    fn a_process_name_that_is_not_utf8_does_not_hide_the_process() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::env::temp_dir().join(format!("netlens-comm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The kernel names a new process after the file it runs.
+        let exe = dir.join(std::ffi::OsStr::from_bytes(b"nl\xffsh"));
+        std::os::unix::fs::symlink("/bin/sh", &exe).unwrap();
+        let mut child = std::process::Command::new(&exe)
+            .args(["-c", "read line"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let identity = pid_identity(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        let (name, start) = identity.expect("the process has an identity");
+        assert!(start > 0);
+        assert_eq!(name, "nl\u{fffd}sh");
+    }
+
+    /// Not a test: the next one runs this in a child process, which keeps a
+    /// socket open after its main thread has exited.
+    #[test]
+    fn leaderless_process_helper() {
+        if std::env::var_os("NETLENS_TEST_LEADERLESS").is_none() {
+            return;
+        }
+        extern "C" fn exit_this_thread(_: libc::c_int) {
+            // SAFETY: the raw exit system call ends only the calling thread.
+            unsafe { libc::syscall(libc::SYS_exit, 0) };
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let pid = std::process::id() as libc::pid_t;
+        let handler = exit_this_thread as extern "C" fn(libc::c_int);
+        // SAFETY: installs a handler and signals this process's main thread.
+        unsafe {
+            libc::signal(libc::SIGUSR1, handler as libc::sighandler_t);
+            libc::syscall(libc::SYS_tgkill, pid, pid, libc::SIGUSR1);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        drop(listener);
+    }
+
+    #[test]
+    fn a_process_whose_main_thread_exited_still_owns_its_sockets() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "collect::tests::leaderless_process_helper"])
+            .env("NETLENS_TEST_LEADERLESS", "1")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let exited = || {
+            read_proc_text(format!("/proc/{pid}/stat"))
+                .is_ok_and(|stat| parse_state_stat(&stat) == Some('Z'))
+        };
+        for _ in 0..500 {
+            if exited() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let leaderless = exited();
+        let scan = scan_fds(effective_uid());
+        let namespace = scan.pid_netns.get(&pid).copied();
+        let sockets = scan
+            .owners
+            .values()
+            .flatten()
+            .filter(|(owner, _, _)| *owner == pid)
+            .count();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(leaderless, "the helper's main thread did not exit");
+        assert!(sockets > 0, "its listener has no owner");
+        let (netns, start) = namespace.expect("its namespace is known");
+        assert!(netns > 0 && start > 0);
     }
 }

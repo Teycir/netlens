@@ -375,6 +375,11 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 
 ### Unreleased
 
+**Security**
+- A process whose name is not valid UTF-8 is no longer dropped from attribution, which had hidden it from baselines and anomalies.
+- A process whose main thread has exited is attributed through its remaining threads.
+- The MCP server survives request lines that are not UTF-8 and caps them at 1 MiB instead of running out of memory.
+
 **Changed**
 - `anomalies` judges every sample from the last 60 s, not only the newest (`--recent-s`; `0` restores the old behaviour), and lists at most 8 findings of a kind per process.
 - History and event trimming no longer loads the whole file.

@@ -70,6 +70,8 @@ collector yourself when you need history, then let agents query it.
 ## Protocol support
 
 - Transport: stdio, one JSON-RPC 2.0 message per line.
+- A line over 1 MiB (`-32600`) or one that is not UTF-8 (`-32700`) gets an
+  error response, and the server keeps serving.
 - Methods: `initialize`, `ping`, `tools/list`, `tools/call`.
 - Notifications such as `notifications/initialized` produce no response.
 - Server: name `netlens`, version from `Cargo.toml`.

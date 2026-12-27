@@ -573,13 +573,26 @@ impl Store {
             Err(e) => return Err(e),
         };
         let bytes = file.metadata()?.len();
+        // Counted as bytes: a damaged record must not hide the rest.
+        let mut reader = BufReader::new(file);
         let mut lines = 0u64;
-        for line in BufReader::new(file).lines() {
-            if !line?.is_empty() {
-                lines = lines.saturating_add(1);
+        let mut in_line = false;
+        loop {
+            let chunk = reader.fill_buf()?;
+            if chunk.is_empty() {
+                break;
             }
+            for &byte in chunk {
+                if byte != b'\n' {
+                    in_line = true;
+                } else if std::mem::take(&mut in_line) {
+                    lines = lines.saturating_add(1);
+                }
+            }
+            let read = chunk.len();
+            reader.consume(read);
         }
-        Ok((lines, bytes))
+        Ok((lines.saturating_add(u64::from(in_line)), bytes))
     }
 
     pub fn history_stats(&self) -> (u64, u64) {
@@ -1349,5 +1362,15 @@ mod tests {
         assert!(after <= cap - cap / 4, "{after} of {cap}");
         assert!(after > cap / 2, "trimmed too far: {after} of {cap}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_stats_counts_lines_that_are_not_utf8() {
+        let dir = tmpdir("badbytes");
+        let s = Store::at(&dir);
+        fs::write(s.history_path(), b"{}\n\xff\xfe\n\n{}").unwrap();
+        let stats = s.try_history_stats();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(stats.unwrap(), (3, 9));
     }
 }

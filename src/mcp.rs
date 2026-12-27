@@ -14,31 +14,51 @@ pub use schema::tools;
 use crate::logging::Level;
 use crate::store::Store;
 use serde_json::{Value, json};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 /// Protocol revisions this server is compatible with, newest first.
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// Longest request line the server buffers. Real requests are far smaller.
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+
 /// Run the MCP stdio loop: one JSON-RPC message per input line, one response
 /// line per request. Notifications and blank lines produce no output.
 pub fn run(store: &Store) -> io::Result<()> {
     crate::log_event!(Level::Info, "mcp", "stdio server started");
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+    let mut input = io::stdin().lock();
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let mut limited = (&mut input).take(MAX_REQUEST_BYTES as u64 + 1);
+        if limited.read_until(b'\n', &mut line)? == 0 {
+            break;
         }
-        if let Some(resp) = handle_line(store, &line) {
-            writeln!(out, "{resp}")?;
+        let response = if line.len() > MAX_REQUEST_BYTES && !line.ends_with(b"\n") {
+            input.skip_until(b'\n')?;
+            Some(rejected(-32600, "request too large"))
+        } else {
+            match std::str::from_utf8(&line) {
+                Ok(text) if text.trim().is_empty() => None,
+                Ok(text) => handle_line(store, text.trim_end()),
+                Err(_) => Some(rejected(-32700, "parse error: not valid UTF-8")),
+            }
+        };
+        if let Some(response) = response {
+            writeln!(out, "{response}")?;
             out.flush()?;
         }
     }
     crate::log_event!(Level::Info, "mcp", "stdio server stopped");
     Ok(())
+}
+
+/// Answer a line that could not be read as a request.
+fn rejected(code: i64, message: &str) -> String {
+    crate::log_event!(Level::Warn, "mcp", "unreadable request", "error" => message);
+    error_response(Value::Null, code, message).to_string()
 }
 
 /// Handle one JSON-RPC line. Returns `None` for notifications.
