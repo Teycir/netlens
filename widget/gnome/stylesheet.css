@@ -1,5 +1,5 @@
 .netlens-panel { spacing: 5px; font-feature-settings: "tnum"; }
-.netlens-panel-rate { width: 5.8em; }
+.netlens-panel-rate { width: 5.2em; }
 .netlens-down { color: #5cdbcc; }
 .netlens-up { color: #b094fa; }
 .netlens-off { color: #8b90a0; }
@@ -20,3 +20,4 @@
 .netlens-count { width: 30px; text-align: right; }
 .netlens-button { padding: 8px; border-radius: 10px; background-color: rgba(255,255,255,0.08); font-weight: 600; }
 .netlens-button:hover, .netlens-button:focus { background-color: rgba(255,255,255,0.16); }
+.popup-menu-content.netlens-menu { padding: 0; background-color: transparent; border: none; box-shadow: none; }

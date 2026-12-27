@@ -113,8 +113,7 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
         this._programs = [0, 1, 2, 3, 4].map(() => {
             const name = label(' ', 'netlens-name');
             const bar = new St.Widget({style_class: 'netlens-bar', x_align: Clutter.ActorAlign.START});
-            const track = new St.Bin({style_class: 'netlens-track', child: bar, x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.CENTER});
-            track.x_align = Clutter.ActorAlign.START;
+            const track = box('netlens-track', [bar], {y_align: Clutter.ActorAlign.CENTER});
             const count = label(' ', 'netlens-count');
             programs.add_child(box('netlens-row', [name, track, count]));
             return {name, bar, track, count};
@@ -142,6 +141,7 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
                 '"$1" report --format markdown --since 10m --yes | less', 'report', BIN]);
             this.menu.close();
         })]));
+        this.menu.box.add_style_class_name('netlens-menu');
         this.menu.box.add_child(card);
     }
 

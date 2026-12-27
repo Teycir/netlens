@@ -54,6 +54,7 @@ if gnome-shell --version 2>/dev/null | grep -q ' 46\.'; then
     python3 - <<'PY'
 from gi.repository import Gio
 shell = Gio.Settings.new("org.gnome.shell")
+shell.set_boolean("disable-user-extensions", False)
 enabled = shell.get_strv("enabled-extensions")
 if "netlens@teycir" not in enabled:
     shell.set_strv("enabled-extensions", enabled + ["netlens@teycir"])
