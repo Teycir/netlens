@@ -192,6 +192,12 @@ earlier samples are skipped and counted in `processes_below_baseline`.
   `new_listener` does the same only when the listener list itself was capped. Every
   finding is a deviation from the local baseline, not proof of malicious
   activity.
+- A lookup to a resolver on this host (port 53 on a loopback address) is not a
+  destination: it raises no `new_destination`, `port_anomaly`, or churn.
+- A process that reached new destinations in at least 3 earlier samples (its
+  first sample aside) is expected to do so again. Its `new_destination` findings
+  are `info`, its `destination_churn` is `notice`, both have `low` confidence,
+  and `baseline_samples_with_new_destinations` gives the count.
 
 Thresholds (defaults shown; override with the flags above): `connection_burst`
 requires at least `--burst-min-sockets` sockets, at least

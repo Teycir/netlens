@@ -383,6 +383,8 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 **Changed**
 - `anomalies` judges every sample from the last 60 s, not only the newest (`--recent-s`; `0` restores the old behaviour), and lists at most 8 findings of a kind per process.
 - History and event trimming no longer loads the whole file.
+- Lookups to a resolver on this host no longer count as destinations in `anomalies`.
+- A process that often reaches new destinations, such as a browser, gets `info` or `notice` findings with `low` confidence for them.
 
 **Added**
 - A temporary-port UDP socket that stays open for `--udp-hold-s` (30 s) raises `new_listener`.

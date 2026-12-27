@@ -6,6 +6,7 @@ use crate::selector::{matches_selector, parse_selector};
 use crate::store::Store;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 
 const MAX_NEW_DESTINATION_ANOMALIES: usize = 8;
 const MAX_PORT_ANOMALIES: usize = 8;
@@ -18,6 +19,9 @@ const DEFAULT_BURST_MIN_ABOVE_MAX: u32 = 2;
 pub const DEFAULT_RECENT_S: u64 = 60;
 pub const DEFAULT_UDP_HOLD_S: u64 = 30;
 const MAX_THRESHOLD_S: u64 = 86_400;
+/// A process that reached new destinations in this many earlier samples,
+/// after its first, is expected to keep doing so.
+const HABITUAL_NEW_DESTINATION_SAMPLES: u32 = 3;
 
 /// Tunable thresholds for anomaly rules. Defaults match the historical
 /// constants; callers may override per query.
@@ -123,6 +127,8 @@ struct HistAcc {
     udp_open_since: BTreeMap<String, i64>,
     /// Any sample held more temporary-port UDP sockets than were listed.
     udp_truncated: bool,
+    /// Samples after the first that reached a destination not seen before.
+    new_destination_samples: u32,
 }
 
 impl HistAcc {
@@ -141,6 +147,7 @@ impl HistAcc {
             udp_known: p.transient_udp_endpoints.iter().cloned().collect(),
             udp_open_since: BTreeMap::new(),
             udp_truncated: false,
+            new_destination_samples: 0,
         }
     }
 
@@ -169,11 +176,16 @@ impl HistAcc {
         self.dest_truncated |= p.destinations_incomplete();
         self.listeners_truncated |= p.listeners_incomplete();
         self.udp_truncated |= udp_list_capped(p);
-        for endpoint in endpoints_of(p) {
+        let mut reached_new = false;
+        for endpoint in destinations_of(p) {
             if let Some(port) = remote_port(endpoint) {
                 self.ports.insert(port);
             }
-            self.remotes.insert(endpoint.clone());
+            reached_new |= self.remotes.insert(endpoint.clone());
+        }
+        // The first sample is where every destination is new.
+        if reached_new && self.samples > 1 {
+            self.new_destination_samples = self.new_destination_samples.saturating_add(1);
         }
         self.listeners.extend(p.listeners.iter().cloned());
     }
@@ -191,6 +203,19 @@ impl HistAcc {
             })
             .collect()
     }
+}
+
+/// A lookup sent to a resolver on this host. Any process that resolves a name
+/// makes one, and it says nothing about where data goes.
+fn is_local_resolver(endpoint: &str) -> bool {
+    endpoint
+        .parse::<SocketAddr>()
+        .is_ok_and(|a| a.port() == 53 && a.ip().to_canonical().is_loopback())
+}
+
+/// The remote endpoints of a sample that count as destinations.
+fn destinations_of(p: &ProcFrame) -> impl Iterator<Item = &String> {
+    endpoints_of(p).filter(|endpoint| !is_local_resolver(endpoint))
 }
 
 /// True when `transient_udp_endpoints` was cut off at its cap.
@@ -345,15 +370,35 @@ fn judge(p: &ProcFrame, ts: i64, acc: &HistAcc, thresholds: &AnomalyThresholds) 
 
     let mut new_destinations: Vec<&String> = Vec::new();
     let mut seen_new: BTreeSet<&str> = BTreeSet::new();
-    for endpoint in endpoints_of(p) {
+    for endpoint in destinations_of(p) {
         if !acc.remotes.contains(endpoint) && seen_new.insert(endpoint.as_str()) {
             new_destinations.push(endpoint);
         }
     }
+    // For a process that keeps reaching new places (a browser, say), one more
+    // says little: keep the finding, ranked below the others.
+    let habitual = acc.new_destination_samples >= HABITUAL_NEW_DESTINATION_SAMPLES;
+    let habit_note = if habitual {
+        format!(
+            " This process often reaches new destinations ({} of its earlier samples did), \
+             so this is expected of it.",
+            acc.new_destination_samples
+        )
+    } else {
+        String::new()
+    };
+    let habit_evidence = habitual.then(|| EvidenceItem {
+        label: "baseline_samples_with_new_destinations".into(),
+        value: acc.new_destination_samples.to_string(),
+    });
     if new_destinations.len() >= thresholds.churn_min_destinations {
         out.push(anomaly(
             "destination_churn",
-            Severity::Attention,
+            if habitual {
+                Severity::Notice
+            } else {
+                Severity::Attention
+            },
             p,
             acc.first,
             ts,
@@ -366,7 +411,8 @@ fn judge(p: &ProcFrame, ts: i64, acc: &HistAcc, thresholds: &AnomalyThresholds) 
                 "The flagged sample of {} (pid {}) listed {} remote endpoints not \
                          seen in its earlier {} baseline samples. Several new destinations \
                          in one sample can be normal (for example a content page or a \
-                         service with many peers), so review the endpoints and the process.",
+                         service with many peers), so review the endpoints and the process.\
+                         {habit_note}",
                 p.name,
                 p.pid,
                 new_destinations.len(),
@@ -383,6 +429,7 @@ fn judge(p: &ProcFrame, ts: i64, acc: &HistAcc, thresholds: &AnomalyThresholds) 
                         value: acc.samples.to_string(),
                     },
                 ];
+                ev.extend(habit_evidence.clone());
                 for ep in new_destinations.iter().take(5) {
                     ev.push(EvidenceItem {
                         label: "new_remote_endpoint".into(),
@@ -391,18 +438,26 @@ fn judge(p: &ProcFrame, ts: i64, acc: &HistAcc, thresholds: &AnomalyThresholds) 
                 }
                 ev
             },
-            anomaly_confidence(
-                acc.samples,
-                churn_strength(new_destinations.len(), thresholds.churn_min_destinations),
-                incomplete,
-            ),
+            if habitual {
+                Confidence::Low
+            } else {
+                anomaly_confidence(
+                    acc.samples,
+                    churn_strength(new_destinations.len(), thresholds.churn_min_destinations),
+                    incomplete,
+                )
+            },
             incomplete,
         ));
     }
     for ep in new_destinations.iter().take(MAX_NEW_DESTINATION_ANOMALIES) {
         out.push(anomaly(
             "new_destination",
-            Severity::Notice,
+            if habitual {
+                Severity::Info
+            } else {
+                Severity::Notice
+            },
             p,
             acc.first,
             ts,
@@ -410,7 +465,8 @@ fn judge(p: &ProcFrame, ts: i64, acc: &HistAcc, thresholds: &AnomalyThresholds) 
             format!(
                 "{} (pid {}) connected to {} in the flagged sample. That endpoint did \
                          not appear in the {} earlier samples used as its baseline in this \
-                         window. A new destination is a reason to look, not a verdict.",
+                         window. A new destination is a reason to look, not a verdict.\
+                         {habit_note}",
                 p.name, p.pid, ep, acc.samples
             ),
             vec![
@@ -426,8 +482,15 @@ fn judge(p: &ProcFrame, ts: i64, acc: &HistAcc, thresholds: &AnomalyThresholds) 
                     label: "baseline_known_destinations".into(),
                     value: acc.remotes.len().to_string(),
                 },
-            ],
-            anomaly_confidence(acc.samples, novelty_strength(acc.remotes.len()), incomplete),
+            ]
+            .into_iter()
+            .chain(habit_evidence.clone())
+            .collect(),
+            if habitual {
+                Confidence::Low
+            } else {
+                anomaly_confidence(acc.samples, novelty_strength(acc.remotes.len()), incomplete)
+            },
             incomplete,
         ));
     }
