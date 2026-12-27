@@ -2,7 +2,7 @@
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this file. Small fixes use a patch tag.
 
-## Unreleased
+## v0.13.0 — 2026-12-27
 
 **Added**
 - `install.sh` at the repository root installs the prebuilt release binary (or falls back to `cargo install --git`), with `--widget` to set up the GNOME widget too. Tag pushes now produce a GitHub release with a checksummed `x86_64-unknown-linux-gnu` tarball.
