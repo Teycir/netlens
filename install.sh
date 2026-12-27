@@ -83,8 +83,8 @@ try_release() {
 
 try_cargo() {
     command -v cargo >/dev/null 2>&1 || return 1
-    echo "No prebuilt binary for this machine; installing from source with cargo..."
-    cargo install --git "$repo" --locked
+    echo "No prebuilt binary for this machine; installing with cargo..."
+    cargo install netlens || cargo install --git "$repo" --locked
     local cargo_bin
     cargo_bin="$(cargo install --list 2>/dev/null | sed -n 's/^netlens v.*(\(.*\))/\1/p' | head -1)"
     cargo_bin="${cargo_bin:-$HOME/.cargo/bin}"

@@ -147,7 +147,7 @@ curl -fsSL https://raw.githubusercontent.com/Teycir/netlens/main/install.sh | sh
 curl -fsSL https://raw.githubusercontent.com/Teycir/netlens/main/install.sh | sh -s -- --widget
 ```
 
-The script falls back to `cargo install --git` when no prebuilt binary matches your machine. Once published, `cargo install netlens` will also work.
+The script falls back to `cargo install netlens` (or `--git` from the repository) when no prebuilt binary matches your machine. With a Rust toolchain, `cargo install netlens` installs straight from crates.io.
 
 ### Build from source
 
