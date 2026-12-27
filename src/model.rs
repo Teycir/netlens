@@ -173,6 +173,10 @@ pub struct ProcInfo {
     pub connecting: u32,
     /// Listening sockets (TCP) or bound UDP sockets.
     pub listening: u32,
+    /// Unconnected UDP sockets on a temporary port: counted in `listening`,
+    /// but not treated as a service.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub transient_udp: u32,
     /// Documented connection-activity score, never bytes.
     pub activity: u32,
     /// Distinct remote endpoints, capped for bounded output. Excludes clients
@@ -277,6 +281,10 @@ pub struct ProcFrame {
     pub established: u32,
     pub connecting: u32,
     pub listening: u32,
+    /// Unconnected UDP sockets on a temporary port: counted in `listening`,
+    /// but not treated as a service.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub transient_udp: u32,
     pub activity: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(deserialize_with = "de_clean_vec")]
@@ -351,6 +359,11 @@ impl ProcInfo {
 }
 
 impl ProcFrame {
+    /// Listening sockets that offer a service, for change detection.
+    pub fn service_listening(&self) -> u32 {
+        self.listening.saturating_sub(self.transient_udp)
+    }
+
     /// True when either destination list was capped, so destination diffs may
     /// be unreliable.
     pub fn destinations_incomplete(&self) -> bool {
@@ -404,6 +417,7 @@ impl From<&Snapshot> for Frame {
                     established: p.established,
                     connecting: p.connecting,
                     listening: p.listening,
+                    transient_udp: p.transient_udp,
                     activity: p.activity,
                     remotes: p.remotes.clone(),
                     connecting_remotes: p.connecting_remotes.clone(),

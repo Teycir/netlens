@@ -964,6 +964,7 @@ fn deep_attribution_graph_and_history_commands_report_evidence() {
     let store = Store::at(state);
     let now = now_ms();
     let identity = ProcFrame {
+        transient_udp: 0,
         pid: 4242,
         start_time_ticks: 77,
         name: "python".into(),

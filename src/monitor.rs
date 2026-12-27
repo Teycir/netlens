@@ -1,7 +1,7 @@
 //! Collector loop shared by `netlens monitor` and `netlens tui`.
 //! This is the only component that writes to the local store.
 
-use crate::collect::collect_snapshot;
+use crate::collect::Sampler;
 use crate::events::Detector;
 use crate::logging::Level;
 use crate::model::*;
@@ -75,6 +75,7 @@ pub struct MonitorCore {
     pub cfg: MonitorConfig,
     pub store: Store,
     detector: Detector,
+    sampler: Sampler,
     started_at_ms: i64,
     start_time_ticks: u64,
     pub paused: bool,
@@ -103,6 +104,7 @@ impl MonitorCore {
             cfg,
             store,
             detector,
+            sampler: Sampler::new(),
             started_at_ms: now_ms(),
             start_time_ticks: crate::collect::process_start_time(std::process::id()),
             paused: false,
@@ -239,7 +241,7 @@ impl MonitorCore {
     pub fn tick(&mut self, persist: bool) -> Tick {
         let tick_started = std::time::Instant::now();
         let ts = now_ms();
-        let snapshot = collect_snapshot(ts);
+        let snapshot = self.sampler.sample(ts);
         let frame = Frame::from(&snapshot);
 
         if !persist || self.paused {
@@ -437,6 +439,7 @@ impl MonitorCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collect::collect_snapshot;
 
     fn tmp(tag: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!(

@@ -132,6 +132,7 @@
         "established": { "type": "integer" },
         "connecting": { "type": "integer" },
         "listening": { "type": "integer" },
+        "transient_udp": { "type": "integer" },
         "activity": { "type": "integer" },
         "remotes": { "type": "array", "items": { "type": "string" } },
         "connecting_remotes": { "type": "array", "items": { "type": "string" } },

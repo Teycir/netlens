@@ -145,7 +145,7 @@ pub fn timeline(
             let acc = map.entry(key).or_default();
             if acc.samples == 0 {
                 acc.first = frame.ts_ms;
-                acc.prev_listening = p.listening;
+                acc.prev_listening = p.service_listening();
                 // First sample seeds endpoint and deep-field baselines without
                 // emitting entries; only later changes are timeline events.
                 acc.seen_endpoints = endpoints_of(p).cloned().collect::<BTreeSet<_>>();
@@ -210,12 +210,16 @@ pub fn timeline(
                     }
                 }
                 // Listening-socket count increases.
-                if p.listening > acc.prev_listening {
+                if p.service_listening() > acc.prev_listening {
                     entries.push(entry(
                         "listener_increase",
                         p,
                         frame.ts_ms,
-                        format!("{} listening sockets increased to {}", p.name, p.listening),
+                        format!(
+                            "{} listening sockets increased to {}",
+                            p.name,
+                            p.service_listening()
+                        ),
                         format!(
                             "Listening socket count rose from {} to {} for this identity.",
                             acc.prev_listening, p.listening
@@ -227,13 +231,13 @@ pub fn timeline(
                             },
                             EvidenceItem {
                                 label: "listening_after".into(),
-                                value: p.listening.to_string(),
+                                value: p.service_listening().to_string(),
                             },
                         ],
                         false,
                     ));
                 }
-                acc.prev_listening = p.listening;
+                acc.prev_listening = p.service_listening();
                 // Deep-attribution identity changes.
                 let sig = deep_signature(p);
                 let mut changes: Vec<(String, String, String)> = Vec::new();

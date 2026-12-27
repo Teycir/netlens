@@ -283,7 +283,7 @@ pub fn anomalies_with_thresholds(
                     first: frame.ts_ms,
                     sockets_sum: 0,
                     sockets_max: p.sockets,
-                    listening_max: p.listening,
+                    listening_max: p.service_listening(),
                     remotes: BTreeSet::new(),
                     ports: BTreeSet::new(),
                     listeners: BTreeSet::new(),
@@ -294,7 +294,7 @@ pub fn anomalies_with_thresholds(
                 acc.first = acc.first.min(frame.ts_ms);
                 acc.sockets_sum = acc.sockets_sum.saturating_add(p.sockets as u64);
                 acc.sockets_max = acc.sockets_max.max(p.sockets);
-                acc.listening_max = acc.listening_max.max(p.listening);
+                acc.listening_max = acc.listening_max.max(p.service_listening());
                 acc.dest_truncated |= p.destinations_incomplete();
                 acc.listeners_truncated |= p.listeners_incomplete();
                 for endpoint in endpoints_of(p) {
@@ -531,12 +531,13 @@ pub fn anomalies_with_thresholds(
                     }
                 }
             }
-            let count_increased = p.listening > acc.listening_max && p.listening > 0;
+            let listening = p.service_listening();
+            let count_increased = listening > acc.listening_max && listening > 0;
             if count_increased || !new_listen_endpoints.is_empty() {
                 let mut ev = vec![
                     EvidenceItem {
                         label: "latest_listening".into(),
-                        value: p.listening.to_string(),
+                        value: listening.to_string(),
                     },
                     EvidenceItem {
                         label: "baseline_max_listening".into(),
@@ -592,7 +593,7 @@ pub fn anomalies_with_thresholds(
                          be normal when a service starts or restarts.",
                         p.name,
                         p.pid,
-                        p.listening,
+                        listening,
                         acc.samples,
                         acc.listening_max,
                         if new_listen_endpoints.is_empty() {
@@ -608,7 +609,7 @@ pub fn anomalies_with_thresholds(
                     anomaly_confidence(
                         acc.samples,
                         listener_strength(
-                            (p.listening.saturating_sub(acc.listening_max))
+                            (listening.saturating_sub(acc.listening_max))
                                 .max(new_listen_endpoints.len() as u32),
                         ),
                         listeners_incomplete,

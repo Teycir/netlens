@@ -93,9 +93,15 @@ JSONL exports start with one `{"record":"export_meta",...}` line validated by
 Remote endpoints in stored history (and so in baselines, anomalies,
 comparisons, timelines and graphs) are destinations only. A connection whose
 local address and port match a listener in the same network namespace is
-treated as accepted, and its client is left out. `/proc` does not record
-direction, so this is inferred: a process that connects out from a listened-on
-port is left out too. `connections` still lists every peer.
+treated as accepted, and its client is left out; a running collector keeps
+treating it so after the listener closes. `/proc` does not record direction,
+so this is inferred: a process that connects out from a listened-on port is
+left out too. `connections` still lists every peer.
+
+An unconnected UDP socket on a temporary port (the kernel's
+`ip_local_port_range`) is counted in `listening` but is not treated as a
+service: it is not listed in `listeners` and raises no `new_listener`. A UDP
+service that picks such a port is therefore not flagged.
 
 ## `connections --json` → `data`
 

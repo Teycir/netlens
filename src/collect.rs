@@ -2,10 +2,11 @@
 //! external commands, and never opens packet sockets.
 
 use crate::model::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::ops::RangeInclusive;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -614,15 +615,68 @@ fn is_inbound(listeners: &ListenerIndex, s: &RawSocket) -> bool {
     })
 }
 
-/// Collect one point-in-time snapshot. Pure read of `/proc`.
+/// The kernel's default range for temporary source ports.
+const DEFAULT_EPHEMERAL_PORTS: RangeInclusive<u16> = 32768..=60999;
+
+fn parse_port_range(text: &str) -> Option<RangeInclusive<u16>> {
+    let mut parts = text.split_whitespace().map(str::parse::<u16>);
+    Some(parts.next()?.ok()?..=parts.next()?.ok()?)
+}
+
+/// What classifying one sample needs from the host and from earlier samples.
+/// A long-running collector keeps one; a one-shot query starts empty.
+pub struct Sampler {
+    ephemeral: RangeInclusive<u16>,
+    /// `(netns, inode)` of accepted connections in the last sample, so they
+    /// stay inbound after their listener closes.
+    accepted: HashSet<(u64, u64)>,
+}
+
+impl Default for Sampler {
+    fn default() -> Self {
+        Self {
+            ephemeral: DEFAULT_EPHEMERAL_PORTS,
+            accepted: HashSet::new(),
+        }
+    }
+}
+
+impl Sampler {
+    /// Sampler using this host's temporary port range.
+    pub fn new() -> Self {
+        let ephemeral = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+            .ok()
+            .and_then(|s| parse_port_range(&s))
+            .unwrap_or(DEFAULT_EPHEMERAL_PORTS);
+        Self {
+            ephemeral,
+            ..Self::default()
+        }
+    }
+
+    /// Collect one point-in-time snapshot. Pure read of `/proc`.
+    pub fn sample(&mut self, ts_ms: i64) -> Snapshot {
+        let euid = effective_uid();
+        let scan = scan_fds(euid);
+        // Socket tables are read per network namespace discovered during the
+        // fd scan, so containers and other namespaces are covered, not just
+        // the collector's own namespace.
+        let (raw, netns_scanned) = read_all_sockets(&scan);
+        build_snapshot(ts_ms, raw, scan, euid, read_ifaces(), netns_scanned, self)
+    }
+
+    /// An unconnected UDP socket on a temporary port is how a client that
+    /// never calls `connect` looks; it is not a service.
+    fn is_transient_udp(&self, s: &RawSocket) -> bool {
+        s.state == "unconnected"
+            && s.proto.starts_with("udp")
+            && local_key(s).is_some_and(|((_, _, port), _)| self.ephemeral.contains(&port))
+    }
+}
+
+/// Collect one snapshot with no memory of earlier ones.
 pub fn collect_snapshot(ts_ms: i64) -> Snapshot {
-    let euid = effective_uid();
-    let scan = scan_fds(euid);
-    // Socket tables are read per network namespace discovered during the fd
-    // scan, so containers and other namespaces are covered, not just the
-    // collector's own namespace.
-    let (raw, netns_scanned) = read_all_sockets(&scan);
-    build_snapshot(ts_ms, raw, scan, euid, read_ifaces(), netns_scanned)
+    Sampler::new().sample(ts_ms)
 }
 
 fn build_snapshot(
@@ -632,6 +686,7 @@ fn build_snapshot(
     euid: u32,
     ifaces: Vec<IfaceSample>,
     netns_scanned: u32,
+    sampler: &mut Sampler,
 ) -> Snapshot {
     // Stable owner order makes ambiguous attribution deterministic.
     for owners in scan.owners.values_mut() {
@@ -656,6 +711,7 @@ fn build_snapshot(
         established: u32,
         connecting: u32,
         listening: u32,
+        transient_udp: u32,
         other: u32,
         remotes: BTreeMap<String, ()>,
         connecting_remotes: BTreeMap<String, ()>,
@@ -663,6 +719,7 @@ fn build_snapshot(
     }
     let mut aggs: BTreeMap<(u32, u64), Agg> = BTreeMap::new();
     let listeners = listener_index(&raw);
+    let mut accepted = HashSet::new();
 
     for s in &raw {
         let (
@@ -742,6 +799,13 @@ fn build_snapshot(
         }
         cov.sockets_total += 1;
 
+        let socket_id = (s.netns, s.inode);
+        let inbound = s.remote.is_some()
+            && (is_inbound(&listeners, s) || sampler.accepted.contains(&socket_id));
+        if inbound && s.inode != 0 {
+            accepted.insert(socket_id);
+        }
+
         if let (Some(pid), Some(pname)) = (pid, pname.clone()) {
             let agg = aggs.entry((pid, start_time_ticks)).or_insert_with(|| Agg {
                 start_time_ticks,
@@ -750,6 +814,7 @@ fn build_snapshot(
                 established: 0,
                 connecting: 0,
                 listening: 0,
+                transient_udp: 0,
                 other: 0,
                 remotes: BTreeMap::new(),
                 connecting_remotes: BTreeMap::new(),
@@ -763,14 +828,18 @@ fn build_snapshot(
                 _ if is_connecting => agg.connecting += 1,
                 state if is_listener_state(state) => {
                     agg.listening += 1;
-                    agg.listeners.insert(s.local.clone(), ());
+                    if sampler.is_transient_udp(s) {
+                        agg.transient_udp += 1;
+                    } else {
+                        agg.listeners.insert(s.local.clone(), ());
+                    }
                 }
                 _ => agg.other += 1,
             }
             // A client's temporary port is new on every reconnect, so peers of
             // accepted connections would read as ever-new destinations.
             if let Some(r) = &s.remote
-                && !is_inbound(&listeners, s)
+                && !inbound
             {
                 agg.remotes.insert(r.clone(), ());
                 if is_connecting {
@@ -795,6 +864,7 @@ fn build_snapshot(
         });
     }
 
+    sampler.accepted = accepted;
     let users = read_passwd_users();
     let mut processes = Vec::with_capacity(aggs.len());
     for ((pid, _start), a) in aggs {
@@ -821,6 +891,7 @@ fn build_snapshot(
             established: a.established,
             connecting: a.connecting,
             listening: a.listening,
+            transient_udp: a.transient_udp,
             activity: activity_score(a.established, a.connecting, a.other),
             remotes,
             connecting_remotes,
@@ -1141,7 +1212,7 @@ mod tests {
             pids_permission_denied: 0,
             pids_truncated: false,
         };
-        let snap = build_snapshot(123, raw, scan, 1000, vec![], 2);
+        let snap = build_snapshot(123, raw, scan, 1000, vec![], 2, &mut Sampler::default());
         assert_eq!(snap.coverage.netns_scanned, 2);
         assert_eq!(snap.connections[0].attribution, Attribution::Attributed);
         assert_eq!(snap.connections[0].pid, Some(10));
@@ -1223,7 +1294,7 @@ mod tests {
             pids_permission_denied: 0,
             pids_truncated: false,
         };
-        let snap = build_snapshot(123, raw, scan, 1000, vec![], 1);
+        let snap = build_snapshot(123, raw, scan, 1000, vec![], 1, &mut Sampler::default());
         let shared = &snap.connections[0];
         assert_eq!(shared.attribution, Attribution::Ambiguous);
         assert_eq!(shared.pid, None);
@@ -1300,7 +1371,7 @@ mod tests {
             pids_permission_denied: 0,
             pids_truncated: false,
         };
-        let snap = build_snapshot(123, raw, scan, 1000, vec![], 1);
+        let snap = build_snapshot(123, raw, scan, 1000, vec![], 1, &mut Sampler::default());
         assert!(snap.processes[0].listeners_truncated);
         assert!(!snap.processes[0].remotes_truncated);
         assert!(!snap.processes[0].connecting_remotes_truncated);
@@ -1378,7 +1449,15 @@ mod tests {
     fn process_limit_is_reported() {
         let scan = scan_fds_capped(effective_uid(), 1);
         assert!(scan.pids_truncated);
-        let snap = build_snapshot(1, vec![], scan, effective_uid(), vec![], 0);
+        let snap = build_snapshot(
+            1,
+            vec![],
+            scan,
+            effective_uid(),
+            vec![],
+            0,
+            &mut Sampler::default(),
+        );
         assert!(snap.coverage.pids_truncated);
         assert!(snap.coverage.note.contains("Only the first"));
         assert!(Frame::from(&snap).pids_truncated);
@@ -1407,6 +1486,15 @@ mod tests {
 
     /// Snapshot where each socket inode is owned by the listed PIDs.
     fn snapshot_of(ts_ms: i64, raw: Vec<RawSocket>, owned: &[(u64, &[u32])]) -> Snapshot {
+        snapshot_with(&mut Sampler::default(), ts_ms, raw, owned)
+    }
+
+    fn snapshot_with(
+        sampler: &mut Sampler,
+        ts_ms: i64,
+        raw: Vec<RawSocket>,
+        owned: &[(u64, &[u32])],
+    ) -> Snapshot {
         let mut owners = HashMap::new();
         for s in &raw {
             for (_, pids) in owned.iter().filter(|(inode, _)| *inode == s.inode) {
@@ -1424,7 +1512,7 @@ mod tests {
             pids_permission_denied: 0,
             pids_truncated: false,
         };
-        build_snapshot(ts_ms, raw, scan, 1000, vec![], 1)
+        build_snapshot(ts_ms, raw, scan, 1000, vec![], 1, sampler)
     }
 
     fn remotes_of(snap: &Snapshot, pid: u32) -> Vec<String> {
@@ -1521,6 +1609,64 @@ mod tests {
                 raw,
                 &[(1, &[SERVER]), (2, &[SERVER])],
             );
+            store.append_frame(&Frame::from(&snap)).unwrap();
+        }
+        let (_, data) = crate::intel::anomalies(&store, 60, None, 2, 50, now);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(data.evaluated_processes, 1);
+        assert!(data.anomalies.is_empty(), "{:?}", data.anomalies);
+    }
+
+    #[test]
+    fn a_udp_socket_on_a_temporary_port_is_not_a_service() {
+        let raw = vec![
+            sock("udp", "0.0.0.0:40000", None, 1, 1),
+            sock("udp", "0.0.0.0:53", None, 2, 1),
+            // An explicit TCP listener counts whatever its port.
+            sock("tcp", "0.0.0.0:40001", None, 3, 1),
+        ];
+        let owned: &[(u64, &[u32])] = &[(1, &[SERVER]), (2, &[SERVER]), (3, &[SERVER])];
+        let snap = snapshot_of(1, raw, owned);
+        let p = &snap.processes[0];
+        assert_eq!((p.listening, p.transient_udp), (3, 1));
+        assert_eq!(p.listeners, ["0.0.0.0:40001", "0.0.0.0:53"]);
+    }
+
+    #[test]
+    fn accepted_connections_stay_inbound_after_the_listener_closes() {
+        let listener = sock("tcp", "0.0.0.0:8080", None, 1, 1);
+        let accepted = sock("tcp", "10.0.0.1:8080", Some("10.0.0.2:51000"), 2, 1);
+        let owned: &[(u64, &[u32])] = &[(1, &[SERVER]), (2, &[SERVER])];
+        let mut sampler = Sampler::default();
+        let mut sample = |raw| snapshot_with(&mut sampler, 1, raw, owned);
+        sample(vec![listener, accepted.clone()]);
+        assert!(remotes_of(&sample(vec![accepted.clone()]), SERVER).is_empty());
+        assert!(remotes_of(&sample(vec![accepted.clone()]), SERVER).is_empty());
+        // Once the connection is gone it is forgotten: nothing else inherits it.
+        sample(vec![]);
+        assert_eq!(
+            remotes_of(&sample(vec![accepted]), SERVER),
+            ["10.0.0.2:51000"]
+        );
+    }
+
+    #[test]
+    fn parses_the_temporary_port_range() {
+        assert_eq!(parse_port_range("32768\t60999\n"), Some(32768..=60999));
+        assert_eq!(parse_port_range("garbage"), None);
+    }
+
+    #[test]
+    fn udp_clients_on_new_ports_raise_no_new_listener() {
+        let dir = std::env::temp_dir().join(format!("netlens-udp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::store::Store::at(&dir);
+        let now = 10_000_000i64;
+        for i in 0..4 {
+            let local = format!("0.0.0.0:{}", 40000 + i);
+            let raw = vec![sock("udp", &local, None, 1, 1)];
+            let snap = snapshot_of(now - 4000 + i * 1000, raw, &[(1, &[CLIENT])]);
             store.append_frame(&Frame::from(&snap)).unwrap();
         }
         let (_, data) = crate::intel::anomalies(&store, 60, None, 2, 50, now);
