@@ -90,10 +90,18 @@ not capture packets, change network configuration, or embed an LLM.
 - [x] Separate truncation flags for remote, connecting, and listener endpoints.
 - [x] History and event trimming read the file in chunks and hold only the records they keep.
 
+## Alerts and widget (next)
+
+- [ ] Desktop alerts from the widget when a program starts listening on a port open to the network, or an event reaches `attention` severity. One alert per finding, worded as a deviation, not a verdict.
+- [ ] Mark as expected: record that a program's behaviour is normal so it stops being flagged. Writes only to NetLens state files, and can be listed and undone.
+- [ ] Destination owners: show the company or country behind an address from an optional offline database, with no network lookups.
+- [ ] Click a program in the panel to open the report filtered to it.
+
 ## Later
 
 - [ ] OpenTelemetry or Prometheus export after the local JSON contracts are stable.
 - [ ] Fleet or multi-machine collection only after single-host performance and stability are measured.
+- [ ] Per-program bandwidth. It needs kernel socket statistics beyond `/proc`, and TCP counters would miss UDP traffic such as QUIC, so decide on the `/proc` rule first.
 
 ## Not planned
 
