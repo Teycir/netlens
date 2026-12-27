@@ -210,19 +210,16 @@ pub fn timeline(
                     }
                 }
                 // Listening-socket count increases.
-                if p.service_listening() > acc.prev_listening {
+                let listening = p.service_listening();
+                if listening > acc.prev_listening {
                     entries.push(entry(
                         "listener_increase",
                         p,
                         frame.ts_ms,
+                        format!("{} listening sockets increased to {listening}", p.name),
                         format!(
-                            "{} listening sockets increased to {}",
-                            p.name,
-                            p.service_listening()
-                        ),
-                        format!(
-                            "Listening socket count rose from {} to {} for this identity.",
-                            acc.prev_listening, p.listening
+                            "Listening socket count rose from {} to {listening} for this identity.",
+                            acc.prev_listening
                         ),
                         vec![
                             EvidenceItem {
@@ -231,13 +228,13 @@ pub fn timeline(
                             },
                             EvidenceItem {
                                 label: "listening_after".into(),
-                                value: p.service_listening().to_string(),
+                                value: listening.to_string(),
                             },
                         ],
                         false,
                     ));
                 }
-                acc.prev_listening = p.service_listening();
+                acc.prev_listening = listening;
                 // Deep-attribution identity changes.
                 let sig = deep_signature(p);
                 let mut changes: Vec<(String, String, String)> = Vec::new();

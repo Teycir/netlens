@@ -600,3 +600,46 @@ fn compare_with_an_empty_window_warns_instead_of_reporting_new_processes() {
     assert!(data.warning.unwrap().contains("Window A"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn timeline_listener_evidence_ignores_temporary_udp_sockets() {
+    let now = 10_000_000i64;
+    let mut later = pf(10, 100, "python", 4, 4, &[]);
+    later.transient_udp = 2;
+    let (store, dir) = store_with(
+        "timeline-udp",
+        &[
+            frame(now - 2000, vec![pf(10, 100, "python", 1, 1, &[])]),
+            frame(now - 1000, vec![later]),
+        ],
+    );
+    let (_, data) = timeline(&store, 60, None, 500, now);
+    let _ = std::fs::remove_dir_all(&dir);
+    let grown = data
+        .entries
+        .iter()
+        .find(|e| e.category == "listener_increase")
+        .unwrap();
+    assert_eq!(
+        grown.detail,
+        "Listening socket count rose from 1 to 2 for this identity."
+    );
+}
+
+#[test]
+fn compare_does_not_report_temporary_udp_sockets_as_a_change() {
+    let now = 10_000_000i64;
+    let mut with_udp_client = pf(10, 100, "python", 1, 2, &[]);
+    with_udp_client.transient_udp = 1;
+    let (store, dir) = store_with(
+        "compare-udp",
+        &[
+            frame(now - 90_000, vec![pf(10, 100, "python", 1, 1, &[])]),
+            frame(now - 1000, vec![with_udp_client]),
+        ],
+    );
+    let (_, data) = compare(&store, 120, 60, 50, now).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((data.samples_a, data.samples_b), (1, 1));
+    assert!(data.changes.is_empty(), "{:?}", data.changes);
+}

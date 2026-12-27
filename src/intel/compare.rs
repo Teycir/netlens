@@ -85,7 +85,7 @@ fn window_stats<'a>(
             acc.name = p.name.clone();
             acc.peak_sockets = acc.peak_sockets.max(p.sockets);
             acc.peak_activity = acc.peak_activity.max(p.activity);
-            acc.max_listening = acc.max_listening.max(p.listening);
+            acc.max_listening = acc.max_listening.max(p.service_listening());
             acc.remotes_truncated |= p.destinations_incomplete();
             for endpoint in endpoints_of(p) {
                 if let Some(port) = remote_port(endpoint) {
