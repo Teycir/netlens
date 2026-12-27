@@ -4,6 +4,9 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 
 ## Unreleased
 
+**Added**
+- A GNOME top-bar widget with live speeds and a summary menu, and `widget/install.sh` to start it and the collector at login.
+
 **Security**
 - A process whose name is not valid UTF-8 is no longer dropped from attribution, which had hidden it from baselines and anomalies.
 - A process whose main thread has exited is attributed through its remaining threads.

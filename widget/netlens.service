@@ -1,0 +1,14 @@
+[Unit]
+Description=NetLens network activity collector
+Documentation=file:///home/teycir/Repos/netlens/README.md
+
+[Service]
+ExecStart=%h/.local/bin/netlens monitor --log-level warn
+Restart=on-failure
+RestartSec=5
+Nice=10
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

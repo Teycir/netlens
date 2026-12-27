@@ -168,6 +168,17 @@ cargo install --path .       # optional: puts `netlens` on your PATH
 
 State directory resolution: `NETLENS_STATE_DIR` > `$XDG_STATE_HOME/netlens` > `$HOME/.local/state/netlens`. Files: `history.jsonl`, `events.jsonl`, `latest.json`, `monitor.json` (heartbeat).
 
+### Top-bar widget and start at login (GNOME)
+
+```bash
+cargo build --release
+widget/install.sh            # collector (systemd user service) and widget, both at login
+widget/install.sh --remove   # undo
+~/.local/bin/netlens-widget --print   # the same summary in a terminal
+```
+
+The widget is read-only apart from its "Start monitoring" item. It needs `python3-gi` and `gir1.2-ayatanaappindicator3-0.1`, plus GNOME's AppIndicator extension (enabled by default on Ubuntu).
+
 ### Debug logging
 
 All commands accept global flags `--log-level` (`off|error|warn|info|debug`, default `warn`), `--log-format` (`text|json`), and `--log-file PATH`. Environment variables `NETLENS_LOG_LEVEL`, `NETLENS_LOG_FORMAT`, and `NETLENS_LOG_FILE` do the same; CLI flags win. Logs go to stderr by default, or append to the file with mode `0600`.
