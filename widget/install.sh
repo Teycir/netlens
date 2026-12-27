@@ -14,7 +14,7 @@ entry="$config/autostart/netlens-widget.desktop"
 
 if [[ "${1:-}" == "--remove" ]]; then
     systemctl --user disable --now netlens || true
-    rm -f "$entry" "$widget"
+    rm -f "$entry" "$widget" "${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/netlens@teycir"
     echo "Removed. A widget already running stays until you quit it."
     exit 0
 fi
@@ -45,3 +45,20 @@ X-GNOME-Autostart-enabled=true
 EOF
 
 echo "Installed. The collector is running and the widget starts at your next login."
+
+# On GNOME 46 the styled panel replaces the indicator widget at login.
+if gnome-shell --version 2>/dev/null | grep -q ' 46\.'; then
+    ext="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/netlens@teycir"
+    mkdir -p "$(dirname "$ext")"
+    ln -sfn "$here/gnome" "$ext"
+    python3 - <<'PY'
+from gi.repository import Gio
+shell = Gio.Settings.new("org.gnome.shell")
+enabled = shell.get_strv("enabled-extensions")
+if "netlens@teycir" not in enabled:
+    shell.set_strv("enabled-extensions", enabled + ["netlens@teycir"])
+Gio.Settings.sync()
+PY
+    rm -f "$entry"
+    echo "Panel installed: restart GNOME Shell (X11: Alt+F2, r, Enter) or log in again."
+fi

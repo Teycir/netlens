@@ -1,0 +1,22 @@
+.netlens-panel { spacing: 5px; font-feature-settings: "tnum"; }
+.netlens-panel-rate { width: 5.8em; }
+.netlens-down { color: #5cdbcc; }
+.netlens-up { color: #b094fa; }
+.netlens-off { color: #8b90a0; }
+.netlens-warn { color: #f6c177; }
+.netlens-card { width: 340px; padding: 18px; spacing: 14px; margin: 4px; border-radius: 18px; background-color: #15171f; border: 1px solid rgba(255,255,255,0.08); color: #f2f3f7; font-feature-settings: "tnum"; }
+.netlens-title { font-size: 15pt; font-weight: 800; }
+.netlens-muted { color: #8b90a0; font-size: 9pt; }
+.netlens-big { font-size: 19pt; font-weight: 300; }
+.netlens-graph { height: 72px; }
+.netlens-tiles { spacing: 8px; }
+.netlens-tile { padding: 10px 12px; border-radius: 12px; background-color: rgba(255,255,255,0.05); }
+.netlens-number { font-size: 15pt; font-weight: 700; }
+.netlens-section { spacing: 6px; }
+.netlens-row { spacing: 10px; }
+.netlens-name { width: 130px; }
+.netlens-track { width: 150px; height: 5px; border-radius: 3px; background-color: rgba(255,255,255,0.07); }
+.netlens-bar { height: 5px; border-radius: 3px; background-color: #5cdbcc; }
+.netlens-count { width: 30px; text-align: right; }
+.netlens-button { padding: 8px; border-radius: 10px; background-color: rgba(255,255,255,0.08); font-weight: 600; }
+.netlens-button:hover, .netlens-button:focus { background-color: rgba(255,255,255,0.16); }

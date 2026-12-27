@@ -1,0 +1,261 @@
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import St from 'gi://St';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+
+Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async');
+
+const BIN = GLib.build_filenamev([GLib.get_home_dir(), '.local/bin/netlens']);
+const DOWN = [0.36, 0.86, 0.80];
+const UP = [0.69, 0.58, 0.98];
+const SAMPLES = 60;
+
+const label = (text, style_class = '', props = {}) =>
+    new St.Label({text, style_class, y_align: Clutter.ActorAlign.CENTER, ...props});
+
+function box(style_class, children = [], props = {}) {
+    const actor = new St.BoxLayout({style_class, ...props});
+    children.forEach(child => actor.add_child(child));
+    return actor;
+}
+
+const rate = v => v < 1000 * 1024
+    ? `${(v / 1024).toFixed(v < 100 * 1024 ? 1 : 0)} KiB/s`
+    : `${(v / 1048576).toFixed(1)} MiB/s`;
+
+async function query(...args) {
+    const proc = Gio.Subprocess.new([BIN, '--log-level', 'off', ...args, '--json'],
+        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+    const [out] = await proc.communicate_utf8_async(null, null);
+    if (!proc.get_successful())
+        throw new Error(`netlens ${args[0]} failed`);
+    return JSON.parse(out).data;
+}
+
+// Received and sent bytes on physical interfaces only.
+function interfaceBytes() {
+    const [, raw] = GLib.file_get_contents('/proc/net/dev');
+    const total = [0, 0];
+    for (const line of new TextDecoder().decode(raw).split('\n').slice(2)) {
+        const [name, counters] = line.split(':');
+        if (!counters || !GLib.file_test(`/sys/class/net/${name.trim()}/device`, GLib.FileTest.EXISTS))
+            continue;
+        const fields = counters.trim().split(/\s+/);
+        total[0] += Number(fields[0]);
+        total[1] += Number(fields[8]);
+    }
+    return total;
+}
+
+const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu.Button {
+    _init() {
+        super._init(0.5, 'NetLens');
+        this._history = [];
+        this._last = interfaceBytes();
+        this._lastTime = GLib.get_monotonic_time();
+
+        this._panelDown = label('–', 'netlens-panel-rate');
+        this._panelUp = label('–', 'netlens-panel-rate');
+        this.add_child(box('netlens-panel', [
+            label('↓', 'netlens-down'), this._panelDown,
+            label('↑', 'netlens-up'), this._panelUp,
+        ]));
+        this._buildCard();
+
+        this._timers = [
+            GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => this._tick()),
+            GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 10, () => {
+                this._refresh();
+                return GLib.SOURCE_CONTINUE;
+            }),
+        ];
+        this.menu.connect('open-state-changed', (_menu, open) => open && this._refresh());
+        this.connect('destroy', () => {
+            this._gone = true;
+            this._timers.forEach(id => GLib.source_remove(id));
+        });
+        this._refresh();
+    }
+
+    _buildCard() {
+        const card = box('netlens-card', [], {vertical: true});
+        this._dot = label('●', 'netlens-off');
+        this._state = label('Loading', 'netlens-muted');
+        card.add_child(box('netlens-row', [this._dot, label('NetLens', 'netlens-title', {x_expand: true}), this._state]));
+
+        const speed = (caption, color) => {
+            const value = label('–', 'netlens-big');
+            card_speeds.add_child(box('', [label(caption, color), value], {vertical: true, x_expand: true}));
+            return value;
+        };
+        const card_speeds = box('netlens-row');
+        this._down = speed('Download', 'netlens-down');
+        this._up = speed('Upload', 'netlens-up');
+        card.add_child(card_speeds);
+
+        this._graph = new St.DrawingArea({style_class: 'netlens-graph', x_expand: true});
+        this._graph.connect('repaint', area => this._draw(area));
+        card.add_child(this._graph);
+
+        const tiles = box('netlens-tiles');
+        this._tiles = ['Connections', 'Listening', 'Notices'].map(caption => {
+            const value = label('–', 'netlens-number');
+            tiles.add_child(box('netlens-tile', [value, label(caption, 'netlens-muted')], {vertical: true, x_expand: true}));
+            return value;
+        });
+        card.add_child(tiles);
+
+        const programs = box('netlens-section', [label('Busiest programs', 'netlens-muted')], {vertical: true});
+        this._programs = [0, 1, 2, 3, 4].map(() => {
+            const name = label(' ', 'netlens-name');
+            const bar = new St.Widget({style_class: 'netlens-bar', x_align: Clutter.ActorAlign.START});
+            const track = new St.Bin({style_class: 'netlens-track', child: bar, x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.CENTER});
+            track.x_align = Clutter.ActorAlign.START;
+            const count = label(' ', 'netlens-count');
+            programs.add_child(box('netlens-row', [name, track, count]));
+            return {name, bar, track, count};
+        });
+        card.add_child(programs);
+
+        const notices = box('netlens-section', [label('Last 10 minutes', 'netlens-muted')], {vertical: true});
+        this._notices = [0, 1, 2].map(() => {
+            const dot = label('●', 'netlens-off');
+            const text = label(' ', '', {x_expand: true});
+            notices.add_child(box('netlens-row', [dot, text]));
+            return {dot, text};
+        });
+        card.add_child(notices);
+
+        const button = (text, run) => {
+            const actor = new St.Button({label: text, style_class: 'netlens-button', x_expand: true, can_focus: true});
+            actor.connect('clicked', run);
+            return actor;
+        };
+        this._start = button('Start monitoring', () => this._spawn(['systemctl', '--user', 'start', 'netlens']));
+        this._start.hide();
+        card.add_child(box('netlens-tiles', [this._start, button('Open full report', () => {
+            this._spawn(['gnome-terminal', '--', 'bash', '-c',
+                '"$1" report --format markdown --since 10m --yes | less', 'report', BIN]);
+            this.menu.close();
+        })]));
+        this.menu.box.add_child(card);
+    }
+
+    _spawn(argv) {
+        try {
+            Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
+        } catch (e) {
+            console.error(`NetLens: ${e.message}`);
+        }
+    }
+
+    _tick() {
+        const now = interfaceBytes();
+        const time = GLib.get_monotonic_time();
+        const seconds = Math.max((time - this._lastTime) / 1e6, 0.001);
+        const speeds = now.map((v, i) => Math.max(v - this._last[i], 0) / seconds);
+        this._last = now;
+        this._lastTime = time;
+        this._history.push(speeds);
+        if (this._history.length > SAMPLES)
+            this._history.shift();
+        this._panelDown.text = this._down.text = rate(speeds[0]);
+        this._panelUp.text = this._up.text = rate(speeds[1]);
+        this._graph.queue_repaint();
+        return GLib.SOURCE_CONTINUE;
+    }
+
+    _draw(area) {
+        const cr = area.get_context();
+        const [w, h] = area.get_surface_size();
+        const peak = Math.max(10240, ...this._history.flat());
+        [DOWN, UP].forEach(([r, g, b], i) => {
+            const points = this._history.map((s, n) => [
+                w - (this._history.length - 1 - n) * w / (SAMPLES - 1),
+                h - 2 - s[i] / peak * (h - 6),
+            ]);
+            if (points.length < 2)
+                return;
+            cr.moveTo(points[0][0], h);
+            points.forEach(([x, y]) => cr.lineTo(x, y));
+            cr.lineTo(w, h);
+            cr.setSourceRGBA(r, g, b, 0.14);
+            cr.fill();
+            points.forEach(([x, y], n) => n ? cr.lineTo(x, y) : cr.moveTo(x, y));
+            cr.setSourceRGBA(r, g, b, 1);
+            cr.setLineWidth(2);
+            cr.stroke();
+        });
+        cr.$dispose();
+    }
+
+    async _refresh() {
+        try {
+            const [status, procs, notices] = await Promise.all([
+                query('status'),
+                query('processes', '--limit', '500'),
+                query('events', '--min-severity', 'notice', '--limit', '3'),
+            ]);
+            if (!this._gone)
+                this._show(status, procs.processes, notices);
+        } catch (e) {
+            if (!this._gone) {
+                this._state.text = "Can't read NetLens";
+                this._dot.style_class = 'netlens-warn';
+            }
+        }
+    }
+
+    _show(status, processes, notices) {
+        const running = status.monitor.running;
+        this._state.text = status.paused ? 'Paused' : running ? 'Monitoring' : 'Monitoring is off';
+        this._dot.style_class = running ? 'netlens-down' : 'netlens-off';
+        this._start.visible = !running;
+        // With the collector off, counts come from old history, so hide them.
+        const totals = status.totals;
+        [totals.established, totals.listening].forEach((v, i) => {
+            this._tiles[i].text = running ? `${v}` : '–';
+        });
+        this._tiles[2].text = `${notices.total_matching}`;
+
+        const newest = processes.reduce((a, p) => p.last_seen > a ? p.last_seen : a, '');
+        const byName = new Map();
+        for (const p of running ? processes : []) {
+            if (p.last_seen === newest && p.latest_established)
+                byName.set(p.name, (byName.get(p.name) ?? 0) + p.latest_established);
+        }
+        const top = [...byName].sort((a, b) => b[1] - a[1]);
+        this._programs.forEach(({name, bar, track, count}, i) => {
+            const [program, open] = top[i] ?? ['–', 0];
+            name.text = program.slice(0, 18);
+            count.text = open ? `${open}` : ' ';
+            bar.visible = open > 0;
+            track.opacity = open ? 255 : 90;
+            bar.width = open ? Math.max(5, Math.round(150 * open / top[0][1]) * St.ThemeContext.get_for_stage(global.stage).scale_factor) : 0;
+        });
+
+        this._notices.forEach(({dot, text}, i) => {
+            const e = notices.events[i];
+            dot.style_class = e ? 'netlens-warn' : 'netlens-off';
+            const at = e ? GLib.DateTime.new_from_unix_local(Math.floor(e.ts_ms / 1000)).format('%H:%M') : '';
+            const line = e ? `${at}  ${e.title}` : 'Nothing else to report';
+            text.text = line.length > 46 ? `${line.slice(0, 45)}…` : line;
+        });
+    }
+});
+
+export default class NetLensExtension extends Extension {
+    enable() {
+        this._indicator = new Indicator();
+        Main.panel.addToStatusArea(this.uuid, this._indicator);
+    }
+
+    disable() {
+        this._indicator?.destroy();
+        this._indicator = null;
+    }
+}
