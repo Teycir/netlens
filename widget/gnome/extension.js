@@ -55,8 +55,9 @@ function interfaceBytes() {
 }
 
 const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu.Button {
-    _init() {
+    _init(path) {
         super._init(0.5, 'NetLens');
+        this._path = path;
         this._timers = [];
         this._panelDown = label('–', 'netlens-panel-rate');
         this._panelUp = label('–', 'netlens-panel-rate');
@@ -174,8 +175,7 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
         this._start = button('Start monitoring', () => this._spawn(['systemctl', '--user', 'start', 'netlens']));
         this._start.hide();
         card.add_child(box('netlens-tiles', [this._start, button('Open full report', () => {
-            this._spawn(['gnome-terminal', '--', 'bash', '-c',
-                '"$1" report --format markdown --since 10m --yes | less', 'report', BIN]);
+            this._spawn(['python3', `${this._path}/report.py`]);
             this.menu.close();
         })]));
         this._stop = button('Stop widget', () => this.setStopped(true));
@@ -293,7 +293,7 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
 
 export default class NetLensExtension extends Extension {
     enable() {
-        this._indicator = new Indicator();
+        this._indicator = new Indicator(this.path);
         Main.panel.addToStatusArea(this.uuid, this._indicator);
         // addToStatusArea() shows the button, so hide it again afterwards.
         if (stopped)

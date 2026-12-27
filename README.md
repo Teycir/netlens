@@ -185,6 +185,8 @@ On the GNOME 46 panel, tap Alt twice on its own to stop the widget, and twice ag
 
 To see the double tap from any window, `widget/gnome/alt_tap.py` reads X11 raw key events, including those for other keys. It uses only key codes and timing, stores nothing, and prints only when Alt is tapped twice. It does not run on the lock screen. It needs X11, so it will not see keys typed into Wayland windows.
 
+"Open full report" opens a window (`widget/gnome/report.py`, needs GTK 4, libadwaita and `python3-gi-cairo`) with charts of the last 10 minutes or hour. It shows real addresses and writes nothing to disk.
+
 Apart from starting and stopping the widget, the only action it takes on the system is the "Start monitoring" button. The installer needs `python3-gi` and `gir1.2-ayatanaappindicator3-0.1`.
 
 ### Debug logging
