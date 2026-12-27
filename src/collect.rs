@@ -1789,14 +1789,20 @@ mod tests {
         let exe = dir.join(std::ffi::OsStr::from_bytes(b"nl\xffsh"));
         std::os::unix::fs::symlink("/bin/sh", &exe).unwrap();
         let mut child = std::process::Command::new(&exe)
-            .args(["-c", "read line"])
+            .args(["-c", "echo ready; read line"])
             .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
+        // `spawn` can return before the kernel has renamed the new process, so
+        // wait until the program itself is running.
+        let mut ready = [0u8; 1];
+        let started = child.stdout.take().unwrap().read_exact(&mut ready);
         let identity = pid_identity(child.id());
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_dir_all(&dir);
+        started.expect("the helper shell ran");
         let (name, start) = identity.expect("the process has an identity");
         assert!(start > 0);
         assert_eq!(name, "nl\u{fffd}sh");
