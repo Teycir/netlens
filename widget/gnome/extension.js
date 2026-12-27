@@ -14,6 +14,9 @@ const DOWN = [0.36, 0.86, 0.80];
 const UP = [0.69, 0.58, 0.98];
 const SAMPLES = 60;
 
+// Outlives disable()/enable(), so a stopped widget stays stopped after a screen lock.
+let stopped = false;
+
 const label = (text, style_class = '', props = {}) =>
     new St.Label({text, style_class, y_align: Clutter.ActorAlign.CENTER, ...props});
 
@@ -54,10 +57,7 @@ function interfaceBytes() {
 const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu.Button {
     _init() {
         super._init(0.5, 'NetLens');
-        this._history = [];
-        this._last = interfaceBytes();
-        this._lastTime = GLib.get_monotonic_time();
-
+        this._timers = [];
         this._panelDown = label('–', 'netlens-panel-rate');
         this._panelUp = label('–', 'netlens-panel-rate');
         this.add_child(box('netlens-panel', [
@@ -66,6 +66,23 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
         ]));
         this._buildCard();
 
+        this.menu.connect('open-state-changed', (_menu, open) => open && this._refresh());
+        this.connect('destroy', () => {
+            this._gone = true;
+            this._pause();
+        });
+        this._resume();
+    }
+
+    _resume() {
+        this._pause();
+        this._history = [];
+        this._last = interfaceBytes();
+        this._lastTime = GLib.get_monotonic_time();
+        // Figures from before a stop are stale.
+        this._panelDown.text = this._down.text = '–';
+        this._panelUp.text = this._up.text = '–';
+        this._graph.queue_repaint();
         this._timers = [
             GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => this._tick()),
             GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 10, () => {
@@ -73,12 +90,32 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
                 return GLib.SOURCE_CONTINUE;
             }),
         ];
-        this.menu.connect('open-state-changed', (_menu, open) => open && this._refresh());
-        this.connect('destroy', () => {
-            this._gone = true;
-            this._timers.forEach(id => GLib.source_remove(id));
-        });
         this._refresh();
+    }
+
+    _pause() {
+        this._timers.forEach(id => GLib.source_remove(id));
+        this._timers = [];
+    }
+
+    // Stopping hides the widget and ends its polling. The collector keeps recording.
+    setStopped(value) {
+        stopped = value;
+        this.menu.close();
+        this.container.visible = !value;
+        if (value)
+            this._pause();
+        else
+            this._resume();
+    }
+
+    // Without the Alt listener nothing could bring a stopped widget back.
+    listenerLost() {
+        this._stop.reactive = this._stop.can_focus = false;
+        this._stop.opacity = 110;
+        this._hint.text = 'Alt twice is unavailable, so Stop is off';
+        if (stopped)
+            this.setStopped(false);
     }
 
     _buildCard() {
@@ -141,6 +178,12 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
                 '"$1" report --format markdown --since 10m --yes | less', 'report', BIN]);
             this.menu.close();
         })]));
+        this._stop = button('Stop widget', () => this.setStopped(true));
+        this._stop.add_style_class_name('netlens-stop');
+        card.add_child(box('netlens-tiles', [this._stop]));
+        this._hint = label('Tap Alt twice to stop or start', 'netlens-muted',
+            {x_align: Clutter.ActorAlign.CENTER});
+        card.add_child(this._hint);
         this.menu.box.add_style_class_name('netlens-menu');
         this.menu.box.add_child(card);
     }
@@ -252,9 +295,48 @@ export default class NetLensExtension extends Extension {
     enable() {
         this._indicator = new Indicator();
         Main.panel.addToStatusArea(this.uuid, this._indicator);
+        // addToStatusArea() shows the button, so hide it again afterwards.
+        if (stopped)
+            this._indicator.setStopped(true);
+        this._listen();
+    }
+
+    // alt_tap.py prints a line for each double tap of Alt.
+    _listen() {
+        const cancel = this._cancel = new Gio.Cancellable();
+        try {
+            this._tap = Gio.Subprocess.new(['python3', `${this.path}/alt_tap.py`],
+                Gio.SubprocessFlags.STDOUT_PIPE);
+        } catch (e) {
+            console.error(`NetLens: ${e.message}`);
+            this._indicator.listenerLost();
+            return;
+        }
+        const lines = new Gio.DataInputStream({base_stream: this._tap.get_stdout_pipe()});
+        const next = () => lines.read_line_async(GLib.PRIORITY_DEFAULT, cancel, (stream, result) => {
+            let line;
+            try {
+                [line] = stream.read_line_finish_utf8(result);
+            } catch (e) {
+                if (!cancel.is_cancelled())
+                    console.error(`NetLens: ${e.message}`);
+            }
+            if (cancel.is_cancelled())
+                return;
+            if (line === 'toggle') {
+                this._indicator.setStopped(!stopped);
+                next();
+            } else {
+                this._indicator.listenerLost();
+            }
+        });
+        next();
     }
 
     disable() {
+        this._cancel?.cancel();
+        this._tap?.force_exit();
+        this._tap = null;
         this._indicator?.destroy();
         this._indicator = null;
     }

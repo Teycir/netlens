@@ -181,7 +181,11 @@ widget/install.sh --remove   # stop both from starting at login
 
 On GNOME 46 the widget is a Shell panel. After installing, restart GNOME Shell (X11: Alt+F2, `r`, Enter) or log in again; the installer switches user extensions on if they are off. Other GNOME versions get a plainer indicator menu, which needs GNOME's AppIndicator extension.
 
-The widget is read-only apart from its "Start monitoring" button. The installer needs `python3-gi` and `gir1.2-ayatanaappindicator3-0.1`.
+On the GNOME 46 panel, tap Alt twice on its own to stop the widget, and twice again to start it. The "Stop widget" button does the same as the first double tap. Stopping hides the widget and ends its polling; the collector keeps recording. A stopped widget starts again at your next login.
+
+To see the double tap from any window, `widget/gnome/alt_tap.py` reads X11 raw key events, including those for other keys. It uses only key codes and timing, stores nothing, and prints only when Alt is tapped twice. It does not run on the lock screen. It needs X11, so it will not see keys typed into Wayland windows.
+
+Apart from starting and stopping the widget, the only action it takes on the system is the "Start monitoring" button. The installer needs `python3-gi` and `gir1.2-ayatanaappindicator3-0.1`.
 
 ### Debug logging
 

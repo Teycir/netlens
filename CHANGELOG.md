@@ -6,6 +6,7 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 
 **Added**
 - A GNOME top-bar widget with live speeds and a summary menu, and `widget/install.sh` to start it and the collector at login.
+- On the GNOME 46 panel, a "Stop widget" button, and a double tap of Alt that stops and starts the widget.
 
 **Security**
 - A process whose name is not valid UTF-8 is no longer dropped from attribution, which had hidden it from baselines and anomalies.
