@@ -6,7 +6,7 @@ rust-version = "1.89"
 description = "Agent-friendly Linux network TUI: understandable, read-only-queryable network activity"
 license = "MIT"
 repository = "https://github.com/Teycir/netlens"
-keywords = ["network", "monitoring", "linux", "proc", "tui", "mcp", "agents"]
+keywords = ["network", "monitoring", "linux", "proc", "mcp"]
 categories = ["command-line-utilities", "network-programming", "development-tools"]
 
 [dependencies]
