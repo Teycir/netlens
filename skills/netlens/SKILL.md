@@ -9,7 +9,12 @@ NetLens reads `/proc` and `/proc/net` and reports processes, sockets, endpoints 
 
 ## Which interface
 
-Use the `netlens_*` MCP tools when your agent has them. Otherwise run `netlens <command> --json` (`netlens report` uses `--format json|markdown` instead). JSON goes to stdout, diagnostics to stderr.
+Use the `netlens_*` MCP tools when your agent has them. Otherwise run `netlens <command> --json`. JSON goes to stdout, diagnostics to stderr.
+
+CLI differences:
+
+- `report` and `export` reject `--json`. They take `--format` (`json` or `markdown`; `json` or `jsonl`) and need `--redact`, or `--yes` for unredacted output.
+- `diagnose` needs `--topic`; `investigate`, `explain` and `trace` need `--process`; `compare` needs `--since-a` and `--since-b`.
 
 ## Workflow
 
@@ -18,15 +23,19 @@ Use the `netlens_*` MCP tools when your agent has them. Otherwise run `netlens <
 3. For one process: `netlens_diagnose` (topic `connectivity`, `slow` or `bandwidth`), then `netlens_investigate` or `netlens_explain`; `netlens_trace` for its parent chain.
 4. For change over time: `netlens_events`, `netlens_anomalies`, `netlens_compare`, `netlens_timeline`.
 5. For relationships: `netlens_network_graph`, `netlens_process_history`, `netlens_baselines`.
-6. To share: `netlens_report` or `netlens_export`.
+6. To share: `netlens_report`. Use `netlens_export` only when raw stored samples are needed.
 
 CLI names drop the `netlens_` prefix and use hyphens: `netlens network-graph --json`.
 
-`process` accepts a name, a PID or `pid@start_time_ticks` (use the last to survive PID reuse). `since` accepts `45s`, `10m`, `2h`, `1d`, up to 24h. `compare` needs `since_a` greater than `since_b`.
+`process` accepts a name, a PID or `pid@start_time_ticks` (use the last to survive PID reuse). `since` accepts `45s`, `10m`, `2h`, `1d`, up to 24h; the default is 10m (1h for `timeline`). `compare` needs `since_a` greater than `since_b`.
+
+## Keep results small
+
+Pass `process` when you know it and start with a short `since`: graph, report and export results grow quickly. Over MCP, a result above 50,000 bytes gets its `limit` lowered, and a second text block says so; tell the user the view is partial. For everything, write a file with the CLI: `netlens export --redact --since 1h --out netlens-export.json`.
 
 ## History
 
-Live snapshots work with no setup. Baselines, anomalies, comparisons and timelines need history collected by `netlens monitor`. The collector writes state files and keeps running, so ask the user before starting it. An empty window is missing data, not proof that nothing happened.
+Live snapshots work with no setup. Baselines, anomalies, comparisons and timelines need history collected by `netlens monitor`, which keeps 1h by default (`--retention-s`), so a longer `since` finds nothing more. The collector and the readers must use the same state directory (`NETLENS_STATE_DIR`, default `~/.local/state/netlens`). The collector writes state files and keeps running, so ask the user before starting it. An empty window is missing data, not proof that nothing happened.
 
 ## Reporting results
 

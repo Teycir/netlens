@@ -17,12 +17,16 @@ Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and 
 - A process that often reaches new destinations, such as a browser, gets `info` or `notice` findings with `low` confidence for them.
 - A process gets at most one `connection_behavior_change` notice per minute; its further changes in that minute are logged as `info`.
 - `Cargo.toml` declares `rust-version = "1.89"`, so an older toolchain says why it cannot build.
+- MCP results are at most 50,000 bytes: the server lowers `limit` and says so. `netlens_export` takes `limit` (default 50) and returns compact JSON.
+- An MCP tool rejects an argument it does not take instead of ignoring it.
+- The `netlens` skill gives the right CLI flags for `export` and explains history retention and result size.
 
 **Added**
 - A temporary-port UDP socket that stays open for `--udp-hold-s` (30 s) raises `new_listener`.
 - `connections` rows carry `accepted`, and a restarted collector still knows its accepted connections.
 
 **Fixed**
+- `timeline` keeps the newest entries when there are more than `limit`; it kept the oldest.
 - UDP clients and servers that are shutting down no longer raise anomalies.
 - `timeline` and `compare` no longer count temporary-port UDP sockets.
 

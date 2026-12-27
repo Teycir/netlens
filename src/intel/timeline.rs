@@ -345,7 +345,8 @@ pub fn timeline(
     });
     let total = entries.len();
     let truncated = total > limit as usize;
-    entries.truncate(limit as usize);
+    // Entries are oldest first: drop from the front so recent activity stays.
+    entries.drain(..total.saturating_sub(limit as usize));
     let identities = map.len();
     let data = TimelineData {
         window_s: since_s,

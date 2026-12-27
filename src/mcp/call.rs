@@ -82,8 +82,27 @@ fn arg_depth(args: &Value) -> Result<u32, String> {
     Ok(graph::effective_trace_depth(Some(depth)))
 }
 
+/// An argument a tool does not take must not be ignored: the caller would read
+/// an unfiltered result as a filtered one.
+fn check_argument_names(tool: &str, args: &Value) -> Result<(), String> {
+    let Some(known) = super::schema::argument_names(tool) else {
+        return Ok(());
+    };
+    let unknown = args
+        .as_object()
+        .and_then(|a| a.keys().find(|key| !known.contains(key)));
+    match unknown {
+        Some(key) => Err(format!(
+            "{tool} does not take '{key}'; it accepts: {}",
+            known.join(", ")
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Execute one tool and return JSON text for the MCP content block.
 pub fn call_tool(store: &Store, name: &str, args: &Value) -> Result<String, String> {
+    check_argument_names(name, args)?;
     let now = now_ms();
     match name {
         "netlens_status" => {
@@ -371,11 +390,19 @@ pub fn call_tool(store: &Store, name: &str, args: &Value) -> Result<String, Stri
                         .into(),
                 );
             }
-            let (_, bundle) = query::build_export(store, since_s, redact, now);
+            let limit = arg_limit(args)? as usize;
+            let (_, mut bundle) = query::build_export(store, since_s, redact, now);
+            // Keep the newest; the totals still report what the window holds.
+            let frames = bundle.frames.len().saturating_sub(limit);
+            bundle.frames.drain(..frames);
+            bundle.frames_truncated |= frames > 0;
+            let events = bundle.events.len().saturating_sub(limit);
+            bundle.events.drain(..events);
+            bundle.events_truncated |= events > 0;
             if format == "jsonl" {
                 Ok(query::export_jsonl(&bundle))
             } else {
-                serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())
+                to_text(&bundle)
             }
         }
         other => Err(format!("unknown tool: {other}")),

@@ -23,6 +23,9 @@ const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "202
 /// Longest request line the server buffers. Real requests are far smaller.
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
+/// Largest tool result. Agent clients truncate or set aside bigger ones.
+const MAX_RESULT_BYTES: usize = 50_000;
+
 /// Run the MCP stdio loop: one JSON-RPC message per input line, one response
 /// line per request. Notifications and blank lines produce no output.
 pub fn run(store: &Store) -> io::Result<()> {
@@ -173,8 +176,8 @@ fn handle_tools_call(store: &Store, id: Value, params: &Value) -> Value {
         return error_response(id, -32602, "tools/call arguments must be an object");
     }
     let started = std::time::Instant::now();
-    match call_tool(store, name, &args) {
-        Ok(text) => {
+    match call_bounded(store, name, &args) {
+        Ok((text, note)) => {
             crate::log_event!(
                 Level::Debug,
                 "mcp",
@@ -183,13 +186,10 @@ fn handle_tools_call(store: &Store, id: Value, params: &Value) -> Value {
                 "duration_ms" => started.elapsed().as_millis() as u64,
                 "bytes" => text.len(),
             );
-            result_response(
-                id,
-                json!({
-                    "content": [{ "type": "text", "text": text }],
-                    "isError": false
-                }),
-            )
+            let mut content = vec![json!({ "type": "text", "text": text })];
+            // A second block, so the first one still matches its JSON schema.
+            content.extend(note.map(|note| json!({ "type": "text", "text": note })));
+            result_response(id, json!({ "content": content, "isError": false }))
         }
         Err(e) => {
             crate::log_event!(
@@ -209,6 +209,65 @@ fn handle_tools_call(store: &Store, id: Value, params: &Value) -> Value {
             )
         }
     }
+}
+
+/// How to ask `tool` for less, naming only arguments it takes.
+fn narrow_hint(tool: &str) -> String {
+    let filters: Vec<&str> = [
+        "process",
+        "state",
+        "kind",
+        "min_severity",
+        "search",
+        "since",
+        "since_a",
+        "since_b",
+    ]
+    .into_iter()
+    .filter(|arg| schema::accepts(tool, arg))
+    .collect();
+    format!(
+        "Narrow with {}, or use the netlens CLI for the full result.",
+        filters.join(", ")
+    )
+}
+
+/// Run a tool, halving `limit` until the result fits [`MAX_RESULT_BYTES`].
+/// Returns the result and, when the limit was lowered, a note saying so.
+fn call_bounded(
+    store: &Store,
+    name: &str,
+    args: &Value,
+) -> Result<(String, Option<String>), String> {
+    let mut text = call_tool(store, name, args)?;
+    if text.len() <= MAX_RESULT_BYTES {
+        return Ok((text, None));
+    }
+    let asked = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| u64::from(crate::query::DEFAULT_LIMIT))
+        .clamp(1, u64::from(crate::query::MAX_LIMIT));
+    let mut limit = asked;
+    let mut args = args.clone();
+    while schema::accepts(name, "limit") && limit > 1 {
+        limit /= 2;
+        args["limit"] = limit.into();
+        text = call_tool(store, name, &args)?;
+        if text.len() <= MAX_RESULT_BYTES {
+            let note = format!(
+                "limit lowered from {asked} to {limit} to keep this result under \
+                 {MAX_RESULT_BYTES} bytes. {}",
+                narrow_hint(name)
+            );
+            return Ok((text, Some(note)));
+        }
+    }
+    Err(format!(
+        "result is {} bytes, over the {MAX_RESULT_BYTES} byte limit. {}",
+        text.len(),
+        narrow_hint(name)
+    ))
 }
 
 #[cfg(test)]

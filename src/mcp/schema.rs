@@ -55,6 +55,17 @@ fn min_samples_property() -> Value {
     })
 }
 
+/// The argument names a tool takes, or `None` for an unknown tool.
+pub(super) fn argument_names(tool: &str) -> Option<Vec<String>> {
+    let tool = tools().into_iter().find(|t| t["name"] == tool)?;
+    let properties = tool["inputSchema"]["properties"].as_object()?;
+    Some(properties.keys().cloned().collect())
+}
+
+pub(super) fn accepts(tool: &str, argument: &str) -> bool {
+    argument_names(tool).is_some_and(|names| names.iter().any(|n| n == argument))
+}
+
 /// All MCP tool definitions.
 pub fn tools() -> Vec<Value> {
     vec![
@@ -73,7 +84,7 @@ pub fn tools() -> Vec<Value> {
                 "sort_by": {
                     "type": "string",
                     "enum": ["activity", "traffic", "connections", "pid", "name"],
-                    "description": "Sort key. traffic is an alias for activity."
+                    "description": "Sort key. Default activity; traffic is an alias for it."
                 },
                 "limit": limit_property()
             }),
@@ -125,7 +136,7 @@ pub fn tools() -> Vec<Value> {
                 "topic": {
                     "type": "string",
                     "enum": ["connectivity", "slow", "bandwidth"],
-                    "description": "Troubleshooting topic."
+                    "description": "Troubleshooting topic. Default connectivity."
                 },
                 "process": process_property(),
                 "since": since_property()
@@ -227,9 +238,12 @@ pub fn tools() -> Vec<Value> {
         tool(
             "netlens_timeline",
             "NetLens timeline",
-            "Bounded incident timeline reconstructed from stored history for one process selector or the whole window: first/last observations, new destinations, listening increases, and identity changes. Each entry carries evidence, confidence, and limitations.",
+            "Bounded incident timeline reconstructed from stored history for one process selector or the whole window: first/last observations, new destinations, listening increases, and identity changes. Over the limit, the newest entries are kept. Each entry carries evidence, confidence, and limitations.",
             json!({
-                "since": since_property(),
+                "since": {
+                    "type": "string",
+                    "description": "Time window such as 45s, 10m, 2h, or 1d. Default 1h; maximum 24h."
+                },
                 "process": process_property(),
                 "limit": limit_property()
             }),
@@ -315,7 +329,7 @@ pub fn tools() -> Vec<Value> {
         tool(
             "netlens_export",
             "NetLens export",
-            "Bounded export of stored frames and events as JSON or JSONL text. Redaction is on by default. Unredacted export requires redact=false and confirm_unredacted=true.",
+            "Raw stored frames and events as JSON or JSONL text: large, so use it only when raw data is needed. Returns the newest samples that fit. Redaction is on by default. Unredacted export requires redact=false and confirm_unredacted=true.",
             json!({
                 "since": since_property(),
                 "format": {
@@ -330,6 +344,12 @@ pub fn tools() -> Vec<Value> {
                 "confirm_unredacted": {
                     "type": "boolean",
                     "description": "Must be true to allow redact=false. Unredacted output contains remote addresses, ports, PIDs, and process names."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500,
+                    "description": "Newest samples and events to include. Default 50."
                 }
             }),
         ),

@@ -52,11 +52,17 @@ When `NETLENS_STATE_DIR` is omitted, NetLens uses `$XDG_STATE_HOME/netlens` or
 | `netlens_explain` | `explain --json` | `process` (required), `since`, `min_samples`, `limit` |
 | `netlens_trace` | `trace --json` | `process` (required), `since`, `depth` |
 | `netlens_report` | `report` | `since`, `process`, `format`, `redact`, `confirm_unredacted`, `min_samples`, `limit` |
-| `netlens_export` | `export --redact` | `since`, `format`, `redact`, `confirm_unredacted` |
+| `netlens_export` | `export --redact` | `since`, `format`, `redact`, `confirm_unredacted`, `limit` (newest samples and events, default 50) |
 
 All tools are read-only. `process` accepts a name, numeric PID, or
 `pid@start_time_ticks`. `since` accepts `45s`, `10m`, `2h`, or `1d`; default is
-10m and the maximum is 24h. Limits clamp to 1..500.
+10m (`timeline`: 1h) and the maximum is 24h. Limits clamp to 1..500. An
+argument that a tool does not take is an error, not ignored.
+
+A result is at most 50,000 bytes, so it fits an agent's context. Above that,
+the server halves `limit` until it fits and adds a second text block that says
+so; the first block is unchanged in shape. A tool with no `limit` returns an
+error instead. For a complete export, use `netlens export --redact --out`.
 
 `netlens_export` and `netlens_report` return text, not a file. Redaction is on
 by default for both. An unredacted result requires `redact: false` and

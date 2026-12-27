@@ -267,7 +267,8 @@ Reconstructs a bounded incident timeline from stored history. Without
   exe_hash, net_ns, container_id)
 - The first sample of each identity seeds endpoint and identity baselines
   without emitting events; only later changes appear. Entries are sorted by
-  timestamp, capped at `limit`; `total_entries` reports the uncapped count.
+  timestamp, oldest first. Over `limit`, the newest entries are kept;
+  `total_entries` reports the uncapped count.
 - `confidence` is `high` for direct observations and `low` when endpoint
   observations were truncated (`remotes_truncated` or
   `connecting_remotes_truncated`), meaning destination
