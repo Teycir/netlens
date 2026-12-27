@@ -68,7 +68,7 @@ def summary():
         "processes": busiest(processes) if running else [],
         "alert_head": f"Notices in the last 10 minutes: {alerts['total_matching']}",
         "alerts": [
-            time.strftime("%H:%M  ", time.localtime(e["ts_ms"] / 1000)) + clean(e["title"])
+            time.strftime("%H:%M  ", time.localtime(e["ts_ms"] / 1000)) + clean(e["title"], 46)
             for e in alerts["events"]
         ],
     }
@@ -88,11 +88,16 @@ def interface_bytes():
 
 
 def rate(value):
-    if value < 1000:
-        return f"{value:.0f} B/s"
-    if value < 1000 * 1024:
-        return f"{value / 1024:.1f} KiB/s"
-    return f"{value / 1024 ** 2:.1f} MiB/s"
+    """A speed in MiB/s that always draws at the same width.
+
+    One unit and three digits: the top bar ignores the indicator's width hint.
+    """
+    n = min(value / 1024 ** 2, 999)
+    if n < 9.995:
+        return f"{n:.2f}"
+    if n < 99.95:
+        return f"{n:.1f}"
+    return f"\u2008{n:.0f}"  # punctuation space, as wide as the missing point
 
 
 def speeds(before, after):
@@ -106,7 +111,7 @@ def print_summary():
     time.sleep(1)
     down, up = speeds(before, interface_bytes())
     s = summary()
-    print(s["headline"], f"Download {down}, upload {up}", s["totals"], sep="\n")
+    print(s["headline"], f"Download {down} MiB/s, upload {up} MiB/s", s["totals"], sep="\n")
     print("\nBusiest programs", *s["processes"], sep="\n")
     print("\n" + s["alert_head"], *s["alerts"], sep="\n")
 
@@ -151,12 +156,9 @@ def run_widget():
             entry.set_label(text)
 
     def fill_rows(rows, texts):
+        # Spare rows stay as dashes, so the menu keeps its height.
         for i, row in enumerate(rows):
-            if i < len(texts):
-                fill(row, texts[i])
-                row.show()
-            else:
-                row.hide()
+            fill(row, texts[i] if i < len(texts) else "–")
 
     headline, speed, totals = add(), add(), add()
     line()
@@ -183,7 +185,8 @@ def run_widget():
             fill(headline, clean(f"Can't read NetLens: {error}", 80))
             indicator.set_icon_full("network-error-symbolic", "NetLens unreadable")
             return True
-        fill(headline, s["headline"])
+        # Em spaces make this the widest row, so the menu keeps its width.
+        fill(headline, s["headline"] + "\u2003" * 20)
         fill(totals, s["totals"])
         fill(alert_head, s["alert_head"])
         fill_rows(process_rows, s["processes"])
@@ -201,8 +204,9 @@ def run_widget():
         now = interface_bytes()
         down, up = speeds(last[0], now)
         last[0] = now
-        indicator.set_label(f"↓ {down}  ↑ {up}", "↓ 999.9 KiB/s  ↑ 999.9 KiB/s")
-        fill(speed, f"Download {down}, upload {up}")
+        label = f"↓ {down}  ↑ {up} MiB/s"
+        indicator.set_label(label, label)
+        fill(speed, f"Download {down} MiB/s, upload {up} MiB/s")
         return True
 
     refresh_summary()
