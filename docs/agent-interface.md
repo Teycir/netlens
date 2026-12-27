@@ -90,6 +90,13 @@ JSONL exports start with one `{"record":"export_meta",...}` line validated by
   (`start_time_ticks` is `/proc/<pid>/stat` field 22; samples with the same PID but a different start time are kept as separate processes)
 - `activity_note`: explains the score is connection activity, not bytes
 
+Remote endpoints in stored history (and so in baselines, anomalies,
+comparisons, timelines and graphs) are destinations only. A connection whose
+local address and port match a listener in the same network namespace is
+treated as accepted, and its client is left out. `/proc` does not record
+direction, so this is inferred: a process that connects out from a listened-on
+port is left out too. `connections` still lists every peer.
+
 ## `connections --json` → `data`
 
 Filters: `--process <pid|name>` (exact, name case-insensitive),

@@ -5,7 +5,7 @@ use crate::model::*;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Read;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -576,6 +576,44 @@ fn capped_keys(map: BTreeMap<String, ()>, cap: usize, truncated: &mut bool) -> V
     keys
 }
 
+/// Listener addresses keyed by network namespace, "is UDP", and port.
+type ListenerIndex = HashMap<(u64, bool, u16), Vec<IpAddr>>;
+
+fn is_listener_state(state: &str) -> bool {
+    matches!(state, "listen" | "unconnected")
+}
+
+/// Index key and canonical address of a socket's local end.
+fn local_key(s: &RawSocket) -> Option<((u64, bool, u16), IpAddr)> {
+    let addr: SocketAddr = s.local.parse().ok()?;
+    let udp = s.proto.starts_with("udp");
+    Some(((s.netns, udp, addr.port()), addr.ip().to_canonical()))
+}
+
+/// Index every listener seen, including ones no process can be named for.
+fn listener_index(raw: &[RawSocket]) -> ListenerIndex {
+    let mut index = ListenerIndex::new();
+    for (key, ip) in raw
+        .iter()
+        .filter(|s| is_listener_state(&s.state))
+        .filter_map(local_key)
+    {
+        index.entry(key).or_default().push(ip);
+    }
+    index
+}
+
+/// Whether a connected socket sits on a listened-on address and port, so its
+/// remote end is a client that connected in, not a destination. `/proc` does
+/// not record direction, so this is inferred.
+fn is_inbound(listeners: &ListenerIndex, s: &RawSocket) -> bool {
+    local_key(s).is_some_and(|(key, ip)| {
+        listeners
+            .get(&key)
+            .is_some_and(|ips| ips.iter().any(|l| l.is_unspecified() || *l == ip))
+    })
+}
+
 /// Collect one point-in-time snapshot. Pure read of `/proc`.
 pub fn collect_snapshot(ts_ms: i64) -> Snapshot {
     let euid = effective_uid();
@@ -624,6 +662,7 @@ fn build_snapshot(
         listeners: BTreeMap<String, ()>,
     }
     let mut aggs: BTreeMap<(u32, u64), Agg> = BTreeMap::new();
+    let listeners = listener_index(&raw);
 
     for s in &raw {
         let (
@@ -722,13 +761,17 @@ fn build_snapshot(
             match s.state.as_str() {
                 "established" => agg.established += 1,
                 _ if is_connecting => agg.connecting += 1,
-                "listen" | "unconnected" => {
+                state if is_listener_state(state) => {
                     agg.listening += 1;
                     agg.listeners.insert(s.local.clone(), ());
                 }
                 _ => agg.other += 1,
             }
-            if let Some(r) = &s.remote {
+            // A client's temporary port is new on every reconnect, so peers of
+            // accepted connections would read as ever-new destinations.
+            if let Some(r) = &s.remote
+                && !is_inbound(&listeners, s)
+            {
                 agg.remotes.insert(r.clone(), ());
                 if is_connecting {
                     agg.connecting_remotes.insert(r.clone(), ());
@@ -1339,5 +1382,150 @@ mod tests {
         assert!(snap.coverage.pids_truncated);
         assert!(snap.coverage.note.contains("Only the first"));
         assert!(Frame::from(&snap).pids_truncated);
+    }
+
+    // PIDs above the kernel's maximum, so no real /proc entry is read.
+    const SERVER: u32 = 900_000_001;
+    const CLIENT: u32 = 900_000_002;
+
+    fn sock(proto: &str, local: &str, remote: Option<&str>, inode: u64, netns: u64) -> RawSocket {
+        let state = match remote {
+            Some(_) => "established",
+            None if proto.starts_with("udp") => "unconnected",
+            None => "listen",
+        };
+        RawSocket {
+            proto: proto.into(),
+            local: local.into(),
+            remote: remote.map(Into::into),
+            state: state.into(),
+            inode,
+            uid: 1000,
+            netns,
+        }
+    }
+
+    /// Snapshot where each socket inode is owned by the listed PIDs.
+    fn snapshot_of(ts_ms: i64, raw: Vec<RawSocket>, owned: &[(u64, &[u32])]) -> Snapshot {
+        let mut owners = HashMap::new();
+        for s in &raw {
+            for (_, pids) in owned.iter().filter(|(inode, _)| *inode == s.inode) {
+                for &pid in *pids {
+                    let owner = (pid, format!("p{pid}"), u64::from(pid));
+                    add_owner(&mut owners, (s.inode, s.netns), owner);
+                }
+            }
+        }
+        let scan = FdScan {
+            owners,
+            pid_netns: HashMap::new(),
+            pids_scanned: 1,
+            pids_fd_visible: 1,
+            pids_permission_denied: 0,
+            pids_truncated: false,
+        };
+        build_snapshot(ts_ms, raw, scan, 1000, vec![], 1)
+    }
+
+    fn remotes_of(snap: &Snapshot, pid: u32) -> Vec<String> {
+        let p = snap.processes.iter().find(|p| p.pid == pid).unwrap();
+        p.remotes.clone()
+    }
+
+    #[test]
+    fn accepted_connections_are_not_recorded_as_destinations() {
+        let raw = vec![
+            // Listed before the listener: table order must not matter.
+            sock("tcp", "10.0.0.1:8080", Some("10.0.0.2:51000"), 2, 1),
+            sock("tcp", "0.0.0.0:8080", None, 1, 1),
+            sock("tcp", "10.0.0.2:51000", Some("10.0.0.1:8080"), 3, 1),
+        ];
+        let snap = snapshot_of(1, raw, &[(1, &[SERVER]), (2, &[SERVER]), (3, &[CLIENT])]);
+        assert!(remotes_of(&snap, SERVER).is_empty());
+        assert_eq!(remotes_of(&snap, CLIENT), ["10.0.0.1:8080"]);
+        // The live connection table still shows who is connected.
+        assert_eq!(
+            snap.connections[0].remote.as_deref(),
+            Some("10.0.0.2:51000")
+        );
+        let server = snap.processes.iter().find(|p| p.pid == SERVER).unwrap();
+        assert_eq!(server.established, 1);
+    }
+
+    #[test]
+    fn workers_of_a_shared_or_unseen_listener_have_no_destinations() {
+        let raw = vec![
+            sock("tcp", "0.0.0.0:8080", None, 1, 1),
+            sock("tcp", "10.0.0.1:8080", Some("10.0.0.2:51000"), 2, 1),
+        ];
+        // Pre-fork: the listener is shared, so it is attributed to neither.
+        let shared = snapshot_of(1, raw.clone(), &[(1, &[CLIENT, SERVER]), (2, &[SERVER])]);
+        assert!(remotes_of(&shared, SERVER).is_empty());
+        // Passed descriptor: the worker never held the listener.
+        let unseen = snapshot_of(1, raw, &[(2, &[SERVER])]);
+        assert!(remotes_of(&unseen, SERVER).is_empty());
+    }
+
+    #[test]
+    fn inbound_detection_covers_dual_stack_and_udp_listeners() {
+        let raw = vec![
+            sock("tcp6", "[::]:8080", None, 1, 1),
+            sock(
+                "tcp6",
+                "[::ffff:10.0.0.1]:8080",
+                Some("[::ffff:10.0.0.2]:51000"),
+                2,
+                1,
+            ),
+            sock("udp", "10.0.0.1:4433", None, 3, 1),
+            sock("udp", "10.0.0.1:4433", Some("10.0.0.2:52000"), 4, 1),
+        ];
+        let owned: &[(u64, &[u32])] = &[
+            (1, &[SERVER]),
+            (2, &[SERVER]),
+            (3, &[SERVER]),
+            (4, &[SERVER]),
+        ];
+        assert!(remotes_of(&snapshot_of(1, raw, owned), SERVER).is_empty());
+    }
+
+    #[test]
+    fn unrelated_listeners_do_not_hide_a_destination() {
+        let raw = vec![
+            sock("tcp", "10.0.0.1:5000", Some("198.51.100.1:443"), 1, 1),
+            sock("tcp", "127.0.0.1:5000", None, 2, 1), // other address
+            sock("tcp", "0.0.0.0:5000", None, 3, 2),   // other namespace
+            sock("udp", "0.0.0.0:5000", None, 4, 1),   // other transport
+            sock("tcp", "0.0.0.0:5001", None, 5, 1),   // other port
+        ];
+        let snap = snapshot_of(1, raw, &[(1, &[CLIENT])]);
+        assert_eq!(remotes_of(&snap, CLIENT), ["198.51.100.1:443"]);
+    }
+
+    #[test]
+    fn reconnecting_client_raises_no_anomaly_against_the_server() {
+        let dir = std::env::temp_dir().join(format!("netlens-inbound-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::store::Store::at(&dir);
+        let now = 10_000_000i64;
+        for i in 0..4 {
+            // A new temporary source port in every sample.
+            let client = format!("10.0.0.2:{}", 51000 + i);
+            let raw = vec![
+                sock("tcp", "0.0.0.0:8080", None, 1, 1),
+                sock("tcp", "10.0.0.1:8080", Some(&client), 2, 1),
+            ];
+            let snap = snapshot_of(
+                now - 4000 + i * 1000,
+                raw,
+                &[(1, &[SERVER]), (2, &[SERVER])],
+            );
+            store.append_frame(&Frame::from(&snap)).unwrap();
+        }
+        let (_, data) = crate::intel::anomalies(&store, 60, None, 2, 50, now);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(data.evaluated_processes, 1);
+        assert!(data.anomalies.is_empty(), "{:?}", data.anomalies);
     }
 }

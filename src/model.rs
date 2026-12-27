@@ -175,7 +175,8 @@ pub struct ProcInfo {
     pub listening: u32,
     /// Documented connection-activity score, never bytes.
     pub activity: u32,
-    /// Distinct remote endpoints, capped for bounded output.
+    /// Distinct remote endpoints, capped for bounded output. Excludes clients
+    /// of connections accepted on a listening port.
     #[serde(default, deserialize_with = "de_clean_vec")]
     pub remotes: Vec<String>,
     /// Distinct remote endpoints seen on sockets in a connecting state.
