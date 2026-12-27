@@ -4,7 +4,7 @@ The database is the free ip2asn-combined.tsv from iptoasn.com (plain or .gz),
 placed by the user in ~/.local/share/netlens/. Columns: first address, last
 address, AS number, country code, owner.
 """
-import bisect, gzip, ipaddress, os, socket
+import bisect, gzip, ipaddress, os, socket, sys, zlib
 
 _cache = {}
 _stamp = None
@@ -26,6 +26,25 @@ def host_of(endpoint):
 
 def _pack(host):
     return socket.inet_pton(socket.AF_INET6 if ":" in host else socket.AF_INET, host)
+
+
+def _read(path, keys, wanted, named):
+    """Put the owner of each wanted address into `named`."""
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8", errors="replace") as rows:
+        for row in rows:
+            fields = row.rstrip("\n").split("\t")
+            if len(fields) < 5 or fields[2] == "0":
+                continue
+            try:
+                first, last = _pack(fields[0]), _pack(fields[1])
+            except (OSError, ValueError):
+                continue
+            size = len(first)
+            at = bisect.bisect_left(keys[size], first)
+            while at < len(keys[size]) and keys[size][at] <= last:
+                named[wanted[size][at][1]] = f"{fields[4][:48]} ({fields[3]})"
+                at += 1
 
 
 def lookup(hosts, path=None):
@@ -51,22 +70,14 @@ def lookup(hosts, path=None):
         for found in wanted.values():
             found.sort()
         keys = {size: [k for k, _ in found] for size, found in wanted.items()}
-        for found in wanted.values():
-            for _, host in found:
-                _cache[host] = None
-        opener = gzip.open if path.endswith(".gz") else open
-        with opener(path, "rt", encoding="utf-8", errors="replace") as rows:
-            for row in rows:
-                fields = row.rstrip("\n").split("\t")
-                if len(fields) < 5 or fields[2] == "0":
-                    continue
-                try:
-                    first, last = _pack(fields[0]), _pack(fields[1])
-                except OSError:
-                    continue
-                size = len(first)
-                at = bisect.bisect_left(keys[size], first)
-                while at < len(keys[size]) and keys[size][at] <= last:
-                    _cache[wanted[size][at][1]] = f"{fields[4][:48]} ({fields[3]})"
-                    at += 1
+        named = {}
+        try:
+            _read(path, keys, wanted, named)
+        except (OSError, EOFError, ValueError, zlib.error) as error:
+            # Names are optional: a damaged database must not stop the report.
+            print(f"Owner database unreadable: {error}", file=sys.stderr)
+        else:
+            for found in wanted.values():
+                for _, host in found:
+                    _cache[host] = named.get(host)
     return {h: _cache[h] for h in hosts if _cache.get(h)}

@@ -210,7 +210,7 @@ The panel raises a desktop notification when a program starts listening on a por
 
 #### Mark as expected
 
-Use the button on a notification, on an open listening port or on an anomaly, or the CLI. Marked findings leave `anomalies` and alerts, are counted (`suppressed_expected`), and stay in history and events. A mark applies to the program name **and** its executable, so a same-named binary elsewhere is still flagged. It does not tell scripts apart when they share an interpreter such as `python3`. Undo it on the report's Events tab or with `expect remove`.
+Use the button on a notification, on an open listening port or on an anomaly, or the CLI. Marked findings leave `anomalies` and alerts, are counted (`suppressed_expected`), and stay in history and events. A mark applies to the program name **and** its executable, so a same-named binary elsewhere is still flagged. It does not tell scripts apart when they share an interpreter such as `python3`. Undo it on the report's Events tab or with `expect remove`. `--kind` and `--exe` narrow what `expect remove` takes out.
 
 ```bash
 netlens expect add kdeconnectd --kind new_listener

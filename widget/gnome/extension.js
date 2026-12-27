@@ -300,7 +300,7 @@ const Indicator = GObject.registerClass(class NetLensIndicator extends PanelMenu
             if (!this._gone)
                 this._show(status, procs.processes, notices);
             // With the collector off, the findings are stale.
-            if (!this._gone && alerts && status.monitor.running)
+            if (!this._gone && !stopped && alerts && status.monitor.running)
                 this._alerts.handle(alerts.alerts);
         } catch (e) {
             if (!this._gone) {

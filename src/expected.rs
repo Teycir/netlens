@@ -103,14 +103,22 @@ pub fn add(
     kind: Option<&str>,
     now: i64,
 ) -> std::io::Result<Vec<Rule>> {
-    let mut exes = match exe {
+    let exes = match exe {
         // An empty path means "the one that could not be read".
         Some(e) => vec![(!e.is_empty()).then(|| e.to_string())],
         None => observed_exes(store, program, now),
     };
     if exes.is_empty() {
-        exes.push(None);
+        return Err(Error::new(
+            ErrorKind::NotFound,
+            format!(
+                "no process named {program} seen in the last hour; pass --exe PATH \
+                 (empty if its executable cannot be read)"
+            ),
+        ));
     }
+    // `expect list` shows a rule without a kind as "all".
+    let kind = kind.filter(|k| *k != "all");
     let mut rules = Rules::try_load(store)?;
     let mut added = Vec::new();
     for exe in exes {
@@ -136,13 +144,21 @@ pub fn add(
     Ok(added)
 }
 
-/// Remove the rules for `program`, only those of `kind` when given.
-pub fn remove(store: &Store, program: &str, kind: Option<&str>) -> std::io::Result<usize> {
+/// Remove the rules for `program`, narrowed by `kind` ("all" is the rule that
+/// covers every kind) and by executable (empty: the one that could not be read).
+pub fn remove(
+    store: &Store,
+    program: &str,
+    kind: Option<&str>,
+    exe: Option<&str>,
+) -> std::io::Result<usize> {
     let mut rules = Rules::try_load(store)?;
     let before = rules.0.len();
-    rules
-        .0
-        .retain(|r| !(r.program == program && kind.is_none_or(|k| r.kind.as_deref() == Some(k))));
+    rules.0.retain(|r| {
+        !(r.program == program
+            && kind.is_none_or(|k| r.kind.as_deref().unwrap_or("all") == k)
+            && exe.is_none_or(|e| r.exe.as_deref().unwrap_or("") == e))
+    });
     let removed = before - rules.0.len();
     if removed > 0 {
         rules.save(store)?;
@@ -177,8 +193,8 @@ fn open_to_network(local: &str) -> bool {
 /// Network-open listeners and recent `attention` events, minus expected ones.
 pub fn alerts(store: &Store, now: i64) -> AlertsData {
     let rules = Rules::load(store);
-    let (loaded, sockets) =
-        query::connections(store, ConnectionFilter::default(), query::MAX_LIMIT, now);
+    // Every socket: a row limit would silently drop whatever sorts last.
+    let (loaded, sockets) = query::connections(store, ConnectionFilter::default(), u32::MAX, now);
     // The same snapshot the sockets came from, so this works without a collector.
     let exes: HashMap<u32, Option<String>> = loaded
         .live_snapshot
@@ -225,17 +241,35 @@ pub fn alerts(store: &Store, now: i64) -> AlertsData {
         );
     }
 
-    for e in store.read_events(now - ALERT_WINDOW_S as i64 * 1000) {
-        if e.severity != Severity::Attention {
-            continue;
-        }
+    let since = now - ALERT_WINDOW_S as i64 * 1000;
+    let mut events = store.read_events(since);
+    events.retain(|e| e.severity == Severity::Attention);
+    // An event's process may have exited, or its PID been reused, since it was
+    // recorded, so look its executable up by PID and start time.
+    let mut recorded: HashMap<(u32, u64), String> = HashMap::new();
+    if !events.is_empty() {
+        let live = loaded.live_snapshot.iter().flat_map(|s| &s.processes);
+        recorded.extend(live.filter_map(|p| Some(((p.pid, p.start_time_ticks), p.exe.clone()?))));
+        let history = store.read_frames(since);
+        recorded.extend(
+            history
+                .iter()
+                .flat_map(|f| &f.procs)
+                .filter_map(|p| Some(((p.pid, p.start_time_ticks), p.exe.clone()?))),
+        );
+    }
+
+    for e in events {
         let program = e.process.clone().unwrap_or_else(|| "unknown".into());
         let remote = e
             .evidence
             .iter()
             .find(|i| i.label == "remote_endpoint")
             .map_or("", |i| i.value.as_str());
-        let exe = exe_of(e.pid);
+        let exe = e
+            .pid
+            .zip(e.start_time_ticks)
+            .and_then(|id| recorded.get(&id).cloned());
         let expected = rules.matches(&program, exe.as_deref(), &e.kind);
         put(
             Alert {
@@ -285,7 +319,7 @@ mod tests {
         assert!(!rules.matches("srv", Some("/tmp/srv"), "new_listener"));
         assert!(!rules.matches("srv", None, "new_listener"));
         assert!(!rules.matches("srv", Some("/usr/bin/srv"), "connection_burst"));
-        assert_eq!(remove(&store, "srv", None).unwrap(), 1);
+        assert_eq!(remove(&store, "srv", None, None).unwrap(), 1);
         assert!(Rules::load(&store).0.is_empty());
         let _ = std::fs::remove_dir_all(&store.dir);
     }

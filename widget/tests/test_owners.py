@@ -1,4 +1,4 @@
-import os, sys, tempfile, unittest
+import gzip, os, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gnome"))
 import owners
@@ -20,6 +20,19 @@ class OwnersTest(unittest.TestCase):
             self.assertEqual(owners.lookup(hosts, path), expected)
             # A second call answers from the cache.
             self.assertEqual(owners.lookup(hosts, path), expected)
+
+    def test_a_damaged_database_names_nothing_and_does_not_raise(self):
+        packed = bytearray(gzip.compress(ROWS.encode() * 200))
+        packed[12:40] = b"\xff" * 28
+        damaged = {"corrupt.tsv.gz": bytes(packed), "cut.tsv.gz": gzip.compress(ROWS.encode())[:20],
+                   "binary.tsv": b"a\0\tb\0\t1\tUS\tX\n"}
+        with tempfile.TemporaryDirectory() as folder:
+            for name, content in damaged.items():
+                path = os.path.join(folder, name)
+                with open(path, "wb") as out:
+                    out.write(content)
+                with self.subTest(name):
+                    self.assertEqual(owners.lookup(["8.8.4.4"], path), {})
 
     def test_endpoints_are_reduced_to_their_address(self):
         self.assertEqual(owners.host_of("8.8.8.8:443"), "8.8.8.8")

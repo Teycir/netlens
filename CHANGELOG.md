@@ -2,6 +2,17 @@
 
 Each feature release gets a new annotated tag (`vX.Y.Z`), a GitHub release, and an entry in this file. Small fixes use a patch tag.
 
+## Unreleased
+
+**Fixed**
+- "Open full report" failed when a report window from before an update was still open.
+- A damaged owner database left the report window empty.
+- With more than 500 sockets, `alerts` could miss a new listener, and the report under-counted sockets and could leave out listening ports.
+- "Mark as expected" on a connection-failure alert did not stick when the program had already exited.
+- Undo in the report removed the program's rules for other executables too. `expect remove` now takes `--exe`, and `--kind all`.
+- `expect add` without `--exe` now fails for a program it has not seen, where it saved a rule that matched nothing.
+- A stopped widget could still raise an alert from a check already under way.
+
 ## v0.11.0 — 2026-12-27
 
 **Added**

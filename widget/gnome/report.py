@@ -3,7 +3,7 @@
 
 The only thing it changes is the list of behaviour marked as expected.
 """
-import json, math, os, subprocess, sys, threading, time
+import hashlib, json, math, os, subprocess, sys, threading, time
 from collections import Counter
 
 import gi
@@ -35,25 +35,30 @@ def size(n):
 def load(minutes):
     since = f"{minutes}m"
     data = query("export", "--since", since, "--yes", "--format", "json")
-    data["connections"] = query("connections", "--limit", "2000", "--json")["data"]["connections"]
+    sockets = query("connections", "--limit", "500", "--json")["data"]
+    data["connections"], data["socket_count"] = sockets["connections"], sockets["total_matching"]
+    if sockets["truncated"]:
+        # The cut falls on the highest PIDs, so ask for the listeners by themselves.
+        data["listeners"] = [c for state in ("listen", "unconnected") for c in
+                             query("connections", "--state", state, "--limit", "500",
+                                   "--json")["data"]["connections"]]
     data["anomalies"] = query("anomalies", "--since", since, "--json")["data"]["anomalies"]
     data["expected"] = query("expect", "list", "--json")
-    try:
-        data["owners"] = owners.lookup([owners.host_of(c["remote"])
-                                        for c in data["connections"] if c["remote"]])
-    except (OSError, EOFError) as error:
-        print(f"Owner database unreadable: {error}", file=sys.stderr)
-        data["owners"] = {}
+    data["owners"] = owners.lookup([owners.host_of(c["remote"])
+                                    for c in data["connections"] if c["remote"]])
     return data
 
 
 def only(data, program):
     """The same data, narrowed to one program. Interface speeds stay whole."""
     frames = [{**f, "procs": [p for p in f["procs"] if p["name"] == program]} for f in data["frames"]]
+    connections = [c for c in data["connections"] if c["process"] == program]
+    narrowed = {"connections": connections, "socket_count": len(connections)}
+    if "listeners" in data:
+        narrowed["listeners"] = [c for c in data["listeners"] if c["process"] == program]
     for frame in frames:
         frame["sockets_total"] = sum(p["sockets"] for p in frame["procs"])
-    return {**data, "frames": frames,
-            "connections": [c for c in data["connections"] if c["process"] == program],
+    return {**data, **narrowed, "frames": frames,
             "events": [e for e in data["events"] if e.get("process") == program],
             "anomalies": [a for a in data["anomalies"] if a["process"] == program]}
 
@@ -238,13 +243,13 @@ def pages(data, change):
             programs[name]["points"].append((t, count))
     ranked = sorted(programs.items(), key=lambda kv: -max(v for _, v in kv[1]["points"]))
     conns = data["connections"]
-    listening = [c for c in conns if c["state"] in ("listen", "unconnected")]
+    listening = data.get("listeners") or [c for c in conns if c["state"] in ("listen", "unconnected")]
     notices = [e for e in data["events"] if e["severity"] != "info"]
     sockets = [(f["ts_ms"] / 1000, f["sockets_total"]) for f in frames]
 
     tiles = Gtk.Box(spacing=12, homogeneous=True)
     for caption, value in (("Downloaded", size(total_down)), ("Uploaded", size(total_up)),
-                           ("Sockets now", len(conns)), ("Listening", len(listening)),
+                           ("Sockets now", data["socket_count"]), ("Listening", len(listening)),
                            ("Notices", len(notices))):
         tile = Gtk.Box(orientation=1, css_classes=["card", "pad"])
         tile.append(Gtk.Label(label=str(value), css_classes=["title-1"]))
@@ -272,24 +277,33 @@ def pages(data, change):
         cards.append(card(title, chart([(name, PALETTE[i % 5], points)], lambda v: f"{v:.0f}", 60, labels=False)))
     yield "Programs", "application-x-executable-symbolic", column(*cards)
 
+    def exe_of(pid):
+        if pid in exes or pid is None:
+            return exes.get(pid, "")
+        try:
+            return os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            return ""
+
     ports = []
     for c in sorted(listening, key=lambda c: c["local"].startswith(("127.", "[::1]"))):
         private = c["local"].startswith(("127.", "[::1]"))
         ports.append(row(c["process"] or "Unknown program", f"{c['protocol']}  {c['local']}",
                          ("This computer only", "success") if private else ("Open to the network", "warning")))
         marked_already = any(r["program"] == c["process"] and r["kind"] in (None, "new_listener")
-                             and (r["exe"] or "") == exes.get(c["pid"], "") for r in data["expected"])
+                             and (r["exe"] or "") == exe_of(c["pid"]) for r in data["expected"])
         if marked_already:
             ports[-1].add_suffix(Gtk.Label(label="Expected", css_classes=["dim-label"]))
         elif c["process"] and not private:
             ports[-1].add_suffix(expect_button(change, c["process"], "--kind", "new_listener",
-                                               "--exe", exes.get(c["pid"], "")))
+                                               "--exe", exe_of(c["pid"])))
     def named_remote(c):
         if not c["remote"]:
             return "no remote"
         owner = known.get(owners.host_of(c["remote"]))
         return f"{c['remote']}  {owner}" if owner else c["remote"]
 
+    cut = data["socket_count"] - len(conns)
     every = [row(c["process"] or "Unknown program",
                  f"{c['protocol']}  {c['local']} → {named_remote(c)}", (c["state"], "dim-label"))
              for c in conns]
@@ -302,7 +316,8 @@ def pages(data, change):
     search.connect("search-changed", on_search)
     yield "Network", "network-workgroup-symbolic", column(
         group("Listening ports", ports, "No listening ports"), search,
-        group("All sockets", every, "No sockets"))
+        group(f"All sockets (first {len(conns)}, {cut} more not shown)" if cut else "All sockets",
+              every, "No sockets"))
 
     def detail(item, when=""):
         widget = row(item["title"], when, (item["severity"], "dim-label" if item["severity"] == "info" else "warning"), True)
@@ -319,8 +334,8 @@ def pages(data, change):
     for rule in data["expected"]:
         marked.append(row(rule["program"], f"{rule['kind'] or 'everything'}  {rule['exe'] or ''}"))
         undo = Gtk.Button(label="Undo", valign=Gtk.Align.CENTER)
-        kind = ["--kind", rule["kind"]] if rule["kind"] else []
-        undo.connect("clicked", lambda _b, p=rule["program"], k=kind: change("remove", p, *k))
+        which = ["--kind", rule["kind"] or "all", "--exe", rule["exe"] or ""]
+        undo.connect("clicked", lambda _b, p=rule["program"], w=which: change("remove", p, *w))
         marked[-1].add_suffix(undo)
     yield "Events", "dialog-warning-symbolic", column(
         group("Anomalies", anomalies, "No anomalies"),
@@ -379,7 +394,7 @@ class Window(Adw.ApplicationWindow):
         def work():
             try:
                 result = load(minutes)
-            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            except Exception as error:  # anything else would leave the window blank
                 result = error
             GLib.idle_add(self.show_data, ticket, result)
         threading.Thread(target=work, daemon=True).start()
@@ -408,8 +423,21 @@ def setup(_app):
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, 600)
 
 
+def app_id():
+    """A new name whenever this code changes.
+
+    A window left open across an update runs the old code and may refuse a newer
+    launch, so it must not be the one that receives it.
+    """
+    build = hashlib.sha256()
+    for path in (__file__, owners.__file__):
+        with open(path, "rb") as source:
+            build.update(source.read())
+    return f"io.github.teycir.NetLensReport.v{build.hexdigest()[:8]}"
+
+
 def command_line(app, line):
-    """One window per session: a later launch changes what it shows."""
+    """One window per build: a later launch changes what it shows."""
     args = line.get_arguments()[1:]
     program = next((a.split("=", 1)[1] for a in args if a.startswith("--program=")), None)
     window = app.props.active_window
@@ -422,7 +450,7 @@ def command_line(app, line):
 
 
 if __name__ == "__main__":
-    application = Adw.Application(application_id="io.github.teycir.NetLensReport",
+    application = Adw.Application(application_id=app_id(),
                                   flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
     application.connect("startup", setup)
     application.connect("command-line", command_line)

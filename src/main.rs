@@ -40,8 +40,12 @@ enum ExpectAction {
     /// Undo: remove the rules for a program
     Remove {
         program: String,
+        /// Only rules of this kind ("all": the rule that covers every kind)
         #[arg(long)]
         kind: Option<String>,
+        /// Only rules for this executable (empty: the unreadable one)
+        #[arg(long)]
+        exe: Option<String>,
     },
 }
 
@@ -1404,9 +1408,9 @@ fn run() -> Result<(), String> {
                             }
                         }
                     }
-                    ExpectAction::Remove { program, kind } => {
-                        let n =
-                            expected::remove(&store, &program, kind.as_deref()).map_err(failed)?;
+                    ExpectAction::Remove { program, kind, exe } => {
+                        let n = expected::remove(&store, &program, kind.as_deref(), exe.as_deref())
+                            .map_err(failed)?;
                         println!("Removed {n} rule(s) for {program}");
                     }
                 }
